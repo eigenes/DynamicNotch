@@ -1494,25 +1494,20 @@ impl App {
     /// either. Otherwise the current setup version is recorded silently.
     /// Returns whether the wizard was opened.
     pub fn offer_setup(&mut self, first_run: bool) -> bool {
-        if first_run {
-            log!("first run: opening setup");
-            panel::open(Open::Setup(SetupKind::FirstRun));
-            return true;
-        }
-        if sys::state::load().setup_version >= sys::state::SETUP_VERSION {
-            return false;
-        }
-        let m = &self.cfg.modules;
+        let seen = if first_run { 0 } else { sys::state::load().setup_version };
         let has = |var: &str| sys::dotenv::get(var).is_some();
-        // A custom endpoint may need no key at all: only dictation's key counts then.
-        let ai_key = self.cfg.ai.provider().id != "custom" && has(self.cfg.ai.key_var());
-        if (m.ai || m.voice) && !ai_key && !has(config::GROQ_KEY_VAR) {
-            log!("no AI or dictation key: opening the short setup");
-            panel::open(Open::Setup(SetupKind::Update));
-            true
-        } else {
-            sys::state::mark_setup_done(false);
-            false
+        let due = setup_due(first_run, seen, &self.cfg, has);
+        match due {
+            SetupDue::Open(kind) => {
+                log!("opening setup: {kind:?}");
+                panel::open(Open::Setup(kind));
+                true
+            }
+            SetupDue::MarkDone => {
+                sys::state::mark_setup_done(false);
+                false
+            }
+            SetupDue::Nothing => false,
         }
     }
 
@@ -2585,9 +2580,88 @@ fn settings_section(s: &str) -> Option<&'static str> {
     SETTINGS_SECTIONS.iter().copied().find(|k| k.eq_ignore_ascii_case(s.trim()))
 }
 
+#[derive(Debug, PartialEq)]
+enum SetupDue {
+    Open(SetupKind),
+    /// Nothing to ask: record the current setup version silently.
+    MarkDone,
+    Nothing,
+}
+
+/// Whether the setup wizard is due at start. `seen` is the setup version the
+/// user last finished or skipped; `has_key` says whether a key variable is
+/// set (environment, `.env` or Credential Manager).
+fn setup_due(first_run: bool, seen: u32, cfg: &config::Config, has_key: impl Fn(&str) -> bool) -> SetupDue {
+    if first_run {
+        return SetupDue::Open(SetupKind::FirstRun);
+    }
+    if seen >= sys::state::SETUP_VERSION {
+        return SetupDue::Nothing;
+    }
+    let m = &cfg.modules;
+    // A custom endpoint may need no key at all: only dictation's key counts then.
+    let ai_key = cfg.ai.provider().id != "custom" && has_key(cfg.ai.key_var());
+    if (m.ai || m.voice) && !ai_key && !has_key(config::GROQ_KEY_VAR) {
+        SetupDue::Open(SetupKind::Update)
+    } else {
+        SetupDue::MarkDone
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_wizard_timing() {
+        let cfg = config::Config::default();
+        let none = |_: &str| false;
+        let gemini = |v: &str| v == config::GEMINI_KEY_VAR;
+        let groq = |v: &str| v == config::GROQ_KEY_VAR;
+        let openai = |v: &str| v == config::OPENAI_KEY_VAR;
+        let current = sys::state::SETUP_VERSION;
+
+        // first start: always the full wizard, keys or not
+        assert_eq!(setup_due(true, 0, &cfg, gemini), SetupDue::Open(SetupKind::FirstRun));
+        // update from 0.2.0 without any key: the short wizard, once
+        assert_eq!(setup_due(false, 0, &cfg, none), SetupDue::Open(SetupKind::Update));
+        // ...and never again once finished or skipped ("Not now")
+        assert_eq!(setup_due(false, current, &cfg, none), SetupDue::Nothing);
+        // update with a key for the configured provider or for dictation: no wizard
+        assert_eq!(setup_due(false, 0, &cfg, gemini), SetupDue::MarkDone);
+        assert_eq!(setup_due(false, 0, &cfg, groq), SetupDue::MarkDone);
+        // a key for a provider that is not the configured one does not count
+        assert_eq!(setup_due(false, 0, &cfg, openai), SetupDue::Open(SetupKind::Update));
+
+        // AI and dictation both off: nothing needs a key
+        let mut off = config::Config::default();
+        off.modules.ai = false;
+        off.modules.voice = false;
+        assert_eq!(setup_due(false, 0, &off, none), SetupDue::MarkDone);
+
+        // a custom endpoint may run without a key, but a missing Groq key still counts
+        let mut custom = config::Config::default();
+        custom.ai.provider = "custom".into();
+        let custom_key = |v: &str| v == config::CUSTOM_KEY_VAR;
+        assert_eq!(setup_due(false, 0, &custom, custom_key), SetupDue::Open(SetupKind::Update));
+        custom.modules.voice = false;
+        custom.modules.ai = false;
+        assert_eq!(setup_due(false, 0, &custom, none), SetupDue::MarkDone);
+    }
+
+    #[test]
+    fn cli_settings_sections_match_the_window() {
+        let mut window: Vec<&str> = crate::panel::section_ids().collect();
+        let mut cli = SETTINGS_SECTIONS.to_vec();
+        window.sort_unstable();
+        cli.sort_unstable();
+        assert_eq!(cli, window, "`settings <section>` and the settings sidebar differ");
+        for id in SETTINGS_SECTIONS {
+            assert!(crate::ipc::HELP.contains(id), "`dynamic-notch --help` does not list the settings section {id}");
+            assert_eq!(settings_section(&id.to_uppercase()), Some(*id));
+        }
+        assert_eq!(settings_section("nope"), None);
+    }
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

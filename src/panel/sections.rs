@@ -1727,3 +1727,47 @@ fn about(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay) {
     }
     let _ = state::SETUP_VERSION;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `[modules]` switches in config.toml's template.
+    fn template_modules() -> Vec<String> {
+        let t: toml::Table = toml::from_str(config::DEFAULT_TEMPLATE).unwrap();
+        t["modules"].as_table().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn every_module_has_a_switch_in_settings() {
+        let mut m = config::Modules::default();
+        for id in template_modules() {
+            assert!(mod_info(&id).is_some(), "module `{id}` is missing from MODS, so Settings → Modules has no switch");
+            assert!(module_flag(&mut m, &id).is_some(), "module `{id}` is missing from module_flag");
+        }
+        for info in MODS {
+            assert!(module_flag(&mut m, info.id).is_some(), "MODS lists `{}` but module_flag does not", info.id);
+        }
+    }
+
+    #[test]
+    fn module_switches_write_the_right_field() {
+        for id in template_modules() {
+            let mut m = config::Modules::default();
+            *module_flag(&mut m, &id).unwrap() = false;
+            // toggling one module must not touch another
+            let off: Vec<String> =
+                template_modules().into_iter().filter(|o| !*module_flag(&mut m, o).unwrap()).collect();
+            assert_eq!(off, vec![id.clone()], "turning off `{id}` changed {off:?}");
+        }
+    }
+
+    #[test]
+    fn section_ids_unique() {
+        let mut ids: Vec<&str> = SECTIONS.iter().map(|s| s.id).collect();
+        ids.sort_unstable();
+        let n = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "duplicate settings section id");
+    }
+}

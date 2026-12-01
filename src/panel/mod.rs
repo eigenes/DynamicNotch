@@ -85,6 +85,12 @@ static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
 static PENDING: Mutex<Option<Open>> = Mutex::new(None);
 static STARTING: Mutex<bool> = Mutex::new(false);
 
+/// Ids of the settings sidebar sections.
+#[cfg(test)]
+pub fn section_ids() -> impl Iterator<Item = &'static str> {
+    sections::SECTIONS.iter().map(|s| s.id)
+}
+
 /// Show the window (or bring the open one to the front and switch to `what`).
 /// Safe to call from any thread; never blocks.
 pub fn open(what: Open) {

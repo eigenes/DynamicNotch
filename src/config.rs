@@ -987,6 +987,57 @@ mod tests {
         assert_eq!(d.ai.endpoint(), PROVIDERS[0].endpoint);
     }
 
+    fn as_toml(c: &Config) -> toml::Table {
+        toml::Table::try_from(c).expect("config serializes")
+    }
+
+    #[test]
+    fn template_matches_defaults_exactly() {
+        // compared as loaded: `sanitized` fills in the provider
+        let c: Config = toml::from_str(DEFAULT_TEMPLATE).expect("template must parse");
+        let (got, want) = (as_toml(&c.sanitized()), as_toml(&Config::default().sanitized()));
+        for (section, keys) in &want {
+            for (key, v) in keys.as_table().into_iter().flatten() {
+                assert_eq!(got[section].get(key), Some(v), "template [{section}] {key} differs from the default");
+            }
+        }
+    }
+
+    /// What the settings window does for every control: write one value back
+    /// with `replace_value`. Each write must leave a file that still parses to
+    /// the same settings, with the user's comments kept.
+    #[test]
+    fn settings_writes_round_trip() {
+        let defaults = as_toml(&Config::default().sanitized());
+        let comments = DEFAULT_TEMPLATE.lines().filter(|l| l.trim_start().starts_with('#')).count();
+        for (section, keys) in &defaults {
+            for (key, v) in keys.as_table().into_iter().flatten() {
+                let out = replace_value(DEFAULT_TEMPLATE, section, key, &v.to_string());
+                let c: Config = toml::from_str(&out).unwrap_or_else(|e| panic!("[{section}] {key}: {e}"));
+                assert_eq!(as_toml(&c.sanitized()), defaults, "writing [{section}] {key} changed the settings");
+                let kept = out.lines().filter(|l| l.trim_start().starts_with('#')).count();
+                assert_eq!(kept, comments, "writing [{section}] {key} lost comments");
+            }
+        }
+        // a module switch written from settings is read back
+        let out = replace_value(DEFAULT_TEMPLATE, "modules", "updates", "false");
+        let c: Config = toml::from_str(&out).unwrap();
+        assert!(!c.modules.updates && c.modules.media);
+    }
+
+    /// The uninstaller deletes saved keys by name: every key the app can save
+    /// must be in installer/dynamic-notch.iss.
+    #[test]
+    fn uninstaller_knows_every_saved_key() {
+        let iss = include_str!("../installer/dynamic-notch.iss");
+        let mut vars: Vec<&str> = PROVIDERS.iter().map(|p| p.key_var).collect();
+        vars.extend([CUSTOM_KEY_VAR, GROQ_KEY_VAR]);
+        for var in vars {
+            let target = format!("'DynamicNotch/{var}'");
+            assert!(iss.contains(&target), "the uninstaller does not remove {target}; add it to RemoveSavedKeys");
+        }
+    }
+
     #[test]
     fn partial_config() {
         let c: Config = toml::from_str("[appearance]\nblur = false\n").unwrap();
