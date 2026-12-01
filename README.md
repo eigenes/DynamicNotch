@@ -92,7 +92,7 @@ The installer and exe aren't code-signed yet, so SmartScreen may warn the first 
 
 **Requirements:** Windows 10 version 1903 or later. Windows 11 is recommended for the frosted glass.
 
-The notch tells you when a new version is out: a peek once per release, and **Update to …** in the tray menu (or **Check for updates** to ask right away). To update, run the newer setup.exe: it closes the running notch, updates it in place and starts it again. With the zip, quit the notch from the tray and replace the exe. Either way your settings live in `%APPDATA%\DynamicNotch` and are kept, also when you uninstall.
+The notch tells you when a new version is out: a peek once per release, and **Update to …** in the tray menu (or **Check for updates** to ask right away). To update, run the newer setup.exe: it closes the running notch, updates it in place and starts it again. With the zip, quit the notch from the tray and replace the exe. Either way your settings live in `%APPDATA%\DynamicNotch` and are kept, also when you uninstall. The uninstaller asks whether to remove API keys saved in the Windows Credential Manager; the default keeps them.
 
 ## Hotkeys
 
@@ -210,7 +210,7 @@ Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is 
 ## Privacy
 
 - No telemetry, no accounts.
-- Once a day the notch asks GitHub whether a newer release exists: one anonymous request to `api.github.com`, with no identifier other than the app version in the user agent. Nothing is downloaded or installed; the peek only opens the release page. Turn it off with `updates = false` under `[modules]`, or untick **Updates** in the tray's Modules menu.
+- Once a day the notch asks GitHub whether a newer release exists: one anonymous request to `api.github.com`, with no identifier other than the app version in the user agent. Nothing is downloaded or installed; the peek only opens the release page. Turn it off under **Settings → Modules**, in the tray's Modules menu, or with `updates = false` under `[modules]`.
 - Clipboard history is kept in memory only and cleared when you quit. Content that password managers mark as sensitive is never read.
 - Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq.
 - API keys are never written to the config or the log. Keys added in settings are stored encrypted in the Windows Credential Manager. Testing a key sends one request to that provider and nothing else.
@@ -279,8 +279,8 @@ Give it a switch in `[modules]` in [`src/config.rs`](src/config.rs) so it can be
 Add a section for the new version to [CHANGELOG.md](CHANGELOG.md), bump `version` in `Cargo.toml`, then tag and push:
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 The [release workflow](.github/workflows/release.yml) builds x64 and ARM64 zips plus one installer for both, writes checksums and publishes the release with the changelog section as notes.
