@@ -249,7 +249,11 @@ $cfg = Join-Path $Data 'config.toml'
 $text = (Get-Content $cfg -Raw) -replace '(?m)^updates = true', 'updates = false'
 $text = $text -replace '(?m)^start_with_windows = false', 'start_with_windows = true'
 [IO.File]::WriteAllText($cfg, $text)
-$runValue = { (Get-ItemProperty $RunKey -Name DynamicNotch -ErrorAction SilentlyContinue).DynamicNotch }
+# $null while there is no entry (strict mode forbids reading a missing property)
+$runValue = {
+    $p = Get-ItemProperty $RunKey -ErrorAction SilentlyContinue
+    if ($p -and $p.PSObject.Properties['DynamicNotch']) { $p.DynamicNotch } else { $null }
+}
 Check '"Start with Windows" turned on from config.toml' (Wait-Until { (& $runValue) -match 'dynamic-notch\.exe' } 5)
 Write-Host "  Run entry: $(& $runValue)"
 Start-Sleep -Seconds 2
