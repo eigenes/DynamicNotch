@@ -104,6 +104,7 @@ jobs:
     name: smoke test (${{ matrix.arch }})
     needs: installer
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

@@ -86,15 +86,49 @@ function Test-Panel {
 function Get-NotchProcess { Get-Process dynamic-notch -ErrorAction SilentlyContinue }
 function Read-Log { if (Test-Path $Log) { Get-Content $Log -Raw } else { '' } }
 
-# Run the installed exe with arguments and wait for it to hand them over.
-function Invoke-Notch([string[]] $arguments) {
-    $p = Start-Process $Exe -ArgumentList $arguments -PassThru -Wait
+# Start a process and wait for it alone (Start-Process -Wait would also wait
+# for anything it starts, such as the notch an update restarts). Returns the
+# exit code, or -1 after killing it on timeout.
+function Invoke-Timed([string] $file, [string[]] $arguments, [int] $seconds) {
+    $p = Start-Process $file -ArgumentList $arguments -PassThru
+    if (-not $p.WaitForExit($seconds * 1000)) {
+        Write-Host "  timeout: $(Split-Path $file -Leaf) $($arguments -join ' ') still running after $seconds s, killed"
+        $p | Stop-Process -Force -ErrorAction SilentlyContinue
+        return -1
+    }
     return $p.ExitCode
 }
 
+# Run the installed exe with arguments; it hands them to the running notch.
+function Invoke-Notch([string[]] $arguments) { Invoke-Timed $Exe $arguments 10 }
+
 function Install([string] $file) {
-    $p = Start-Process $file -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -PassThru -Wait
-    return $p.ExitCode
+    Invoke-Timed $file @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER') 120
+}
+
+function Uninstall {
+    $u = Join-Path $InstallDir 'unins000.exe'
+    [void](Invoke-Timed $u @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 120)
+}
+
+# What the notch and this machine look like when the notch will not show.
+function Show-Diagnostics {
+    Write-Host "`n--- diagnostics" -ForegroundColor DarkGray
+    Write-Host "session: $([Diagnostics.Process]::GetCurrentProcess().SessionId), interactive: $([Environment]::UserInteractive)"
+    Write-Host "dwm running: $([bool](Get-Process dwm -ErrorAction SilentlyContinue))"
+    Get-NotchProcess | ForEach-Object { Write-Host "notch pid $($_.Id), window title: '$($_.MainWindowTitle)', responding: $($_.Responding)" }
+    Show-Log
+}
+
+# A check the rest depends on: stop here, with diagnostics, if it fails.
+function Require([string] $what, [bool] $ok) {
+    Check $what $ok
+    if (-not $ok) {
+        Show-Diagnostics
+        Get-NotchProcess | Stop-Process -Force -ErrorAction SilentlyContinue
+        Write-Host "`nStopped: '$what' is needed for the remaining checks." -ForegroundColor Red
+        exit 1
+    }
 }
 
 function Stop-Notch {
@@ -116,7 +150,7 @@ function Show-Log {
 Step 'Clean start'
 Get-NotchProcess | Stop-Process -Force -ErrorAction SilentlyContinue
 if (Test-Path (Join-Path $InstallDir 'unins000.exe')) {
-    Start-Process (Join-Path $InstallDir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+    Uninstall
     [void](Wait-Until { -not (Test-Path $Exe) } 30)
 }
 Remove-Item $Data -Recurse -Force -ErrorAction SilentlyContinue
@@ -130,7 +164,7 @@ if ($OldSetup) {
     $oldVersion = (Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue).DisplayVersion
     Write-Host "  old version: $oldVersion"
     Start-Process $Exe
-    Check 'old notch window appears' (Wait-Until { Test-Notch } 20)
+    Require 'old notch window appears' (Wait-Until { Test-Notch } 20)
     Check 'old version wrote config.toml' (Wait-Until { Test-Path (Join-Path $Data 'config.toml') } 10)
     $oldPid = (Get-NotchProcess | Select-Object -First 1).Id
 
@@ -138,7 +172,7 @@ if ($OldSetup) {
     Check 'new setup exits with 0' ((Install $Setup) -eq 0)
     Check "registered version is $ExpectVersion" ((Get-ItemProperty $UninstallKey).DisplayVersion -eq $ExpectVersion)
     Check 'old process was closed' (Wait-Until { -not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) } 15)
-    Check 'notch restarted after the update' (Wait-Until { Test-Notch } 20)
+    Require 'notch restarted after the update' (Wait-Until { Test-Notch } 20)
     $proc = Get-NotchProcess | Select-Object -First 1
     Check 'running exe is the installed one' ($proc -and $proc.Path -eq $Exe)
     # No AI or dictation key on this machine: the short wizard is due once.
@@ -151,7 +185,7 @@ if ($OldSetup) {
     # it as skipped the way "Not now" does, then restart.
     [IO.File]::WriteAllText((Join-Path $Data 'state.json'), '{ "setup_version": 1, "setup_skipped": true }')
     Start-Process $Exe
-    Check 'notch starts' (Wait-Until { Test-Notch } 20)
+    Require 'notch starts' (Wait-Until { Test-Notch } 20)
     Start-Sleep -Seconds 3
     Check 'no wizard once skipped' (-not (Test-Panel))
     Check 'quit' (Stop-Notch)
@@ -179,7 +213,7 @@ Check ("exe matches this CPU (PE machine 0x{0:X4})" -f $peMachine) ($peMachine -
 
 Step 'First start'
 Start-Process $Exe
-Check 'notch window appears' (Wait-Until { Test-Notch } 20)
+Require 'notch window appears' (Wait-Until { Test-Notch } 20)
 Check 'config.toml created' (Wait-Until { Test-Path (Join-Path $Data 'config.toml') } 10)
 Check 'setup wizard opens on first start' (Wait-Until { Test-Panel } 15)
 
@@ -222,7 +256,7 @@ Check 'quit ends the process' (Stop-Notch)
 Step 'Uninstall (silent)'
 cmdkey "/generic:$TestCred" /user:DynamicNotch /pass:smoke-test *> $null
 Set-ItemProperty $RunKey -Name DynamicNotch -Value "`"$Exe`""
-Start-Process (Join-Path $InstallDir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+Uninstall
 Check 'program files removed' (Wait-Until { -not (Test-Path $Exe) } 30)
 Check 'uninstall entry removed' (Wait-Until { -not (Test-Path $UninstallKey) } 10)
 Check '"Start with Windows" entry removed' ($null -eq (Get-ItemProperty $RunKey -Name DynamicNotch -ErrorAction SilentlyContinue))
