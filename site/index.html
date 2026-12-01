@@ -216,7 +216,7 @@
             <div class="tile-art"></div>
             <h3>Ask AI</h3>
             <p>A quick prompt on <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Space</kbd>, with streamed answers and follow-ups.</p>
-            <p class="wired">Gemini API, free tier</p>
+            <p class="wired">Gemini, OpenRouter, Anthropic, OpenAI or a local model</p>
             <button class="tile-hit" type="button" aria-label="Show Ask AI in the notch"></button>
           </article>
           <article class="tile" data-module="privacy">
@@ -344,11 +344,11 @@
             </li>
             <li>
               <h3>Run it</h3>
-              <p>The notch appears at the top of your main monitor. Right-click it, or use the tray icon, to pick modules, a monitor and autostart.</p>
+              <p>The notch appears at the top of your main monitor and a short setup walks you through modules, look, keys and shortcuts. Skip any step; everything is in Settings later, from the tray icon or by right-clicking the notch.</p>
             </li>
             <li>
               <h3>Add keys, if you want AI</h3>
-              <p>Ask AI uses <code>GEMINI_API_KEY</code> and dictation uses <code>GROQ_API_KEY</code>. Put them in a <code>.env</code> file. They are never written to the config.</p>
+              <p>Paste a key for Ask AI (Gemini has a free tier) and one from Groq for dictation. Each is checked with the provider, then stored encrypted in the Windows Credential Manager. A <code>.env</code> file works too.</p>
             </li>
           </ol>
         </div>
@@ -368,7 +368,7 @@ accent = <span class="c-s">"auto"</span>           <span class="c-c"># from albu
 toggle = <span class="c-s">"Ctrl+Alt+N"</span>
 ai = <span class="c-s">"Ctrl+Alt+Space"</span>
 dictate = <span class="c-s">"Ctrl+Alt+D"</span></code></pre>
-          <p class="config-note">Changes apply as soon as you save the file.</p>
+          <p class="config-note">Prefer a window? Every option here is also in Settings. Changes apply as soon as you save.</p>
         </div>
       </div>
     </section>
@@ -388,7 +388,7 @@ dictate = <span class="c-s">"Ctrl+Alt+D"</span></code></pre>
           </details>
           <details>
             <summary>Where are my API keys kept?</summary>
-            <p>Only in an environment variable or a <code>.env</code> file next to the exe or in <code>%APPDATA%\DynamicNotch</code>. They are never stored in the config. AI and dictation are optional; everything else works without a key.</p>
+            <p>Keys you add in setup or settings are stored encrypted, per user, in the Windows Credential Manager. You can also use an environment variable or a <code>.env</code> file next to the exe or in <code>%APPDATA%\DynamicNotch</code>; those take priority. Keys are never written to the config or the log. AI and dictation are optional; everything else works without a key.</p>
           </details>
           <details>
             <summary>Does my clipboard history leave my computer?</summary>
@@ -397,6 +397,10 @@ dictate = <span class="c-s">"Ctrl+Alt+D"</span></code></pre>
           <details>
             <summary>Can I add my own module?</summary>
             <p>Yes. Implement the <code>Module</code> trait in Rust and add it to <code>modules::all()</code>. A module can show a live activity, peeks, a home card and its own tab.</p>
+          </details>
+          <details>
+            <summary>Does it phone home?</summary>
+            <p>No telemetry and no accounts. Once a day it asks GitHub whether a newer release is out and shows a peek if one is. Nothing is downloaded or installed by itself, and you can turn the check off in Settings.</p>
           </details>
           <details>
             <summary>What does it cost?</summary>
