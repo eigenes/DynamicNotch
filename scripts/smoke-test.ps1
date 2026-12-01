@@ -74,13 +74,15 @@ function Wait-Until([scriptblock] $cond, [int] $seconds = 20) {
     return [bool](& $cond)
 }
 
+# [NullString]::Value, not $null: PowerShell passes $null to a string parameter
+# as "", and FindWindow would then only match windows with an empty title.
 function Test-Window([string] $cls) {
-    $h = [Smoke.Win]::FindWindowW($cls, $null)
+    $h = [Smoke.Win]::FindWindowW($cls, [NullString]::Value)
     return $h -ne [IntPtr]::Zero
 }
 function Test-Notch { Test-Window 'DynamicNotch.Window' }
 function Test-Panel {
-    $h = [Smoke.Win]::FindWindowW('DynamicNotch.Panel', $null)
+    $h = [Smoke.Win]::FindWindowW('DynamicNotch.Panel', [NullString]::Value)
     return $h -ne [IntPtr]::Zero -and [Smoke.Win]::IsWindowVisible($h)
 }
 function Get-NotchProcess { Get-Process dynamic-notch -ErrorAction SilentlyContinue }
