@@ -142,6 +142,8 @@ pub struct Modules {
     pub osd: bool,
     pub bluetooth: bool,
     pub stats: bool,
+    /// Check GitHub once a day for a newer release.
+    pub updates: bool,
 }
 
 impl Default for Modules {
@@ -161,6 +163,7 @@ impl Default for Modules {
             osd: true,
             bluetooth: true,
             stats: true,
+            updates: true,
         }
     }
 }
@@ -182,6 +185,7 @@ impl Modules {
             "osd" => self.osd,
             "bluetooth" => self.bluetooth,
             "stats" => self.stats,
+            "updates" => self.updates,
             _ => true,
         }
     }
@@ -597,6 +601,8 @@ locks = true
 osd = true
 bluetooth = true
 stats = true
+# Check GitHub once a day for a newer release (peeks once per new version)
+updates = true
 
 [media]
 visualizer = true
@@ -709,7 +715,7 @@ mod tests {
         assert_eq!(c.locks.caps, d.locks.caps);
         assert_eq!(c.ports.peek_on_start, d.ports.peek_on_start);
         assert!(c.modules.voice && c.modules.shelf && c.modules.ports && c.modules.locks);
-        assert!(c.modules.osd && c.modules.bluetooth && c.modules.stats);
+        assert!(c.modules.osd && c.modules.bluetooth && c.modules.stats && c.modules.updates);
         assert_eq!(c.osd.volume_step, d.osd.volume_step);
         assert_eq!(c.osd.replace_system_flyout, d.osd.replace_system_flyout);
         assert_eq!(c.bluetooth.low_battery, d.bluetooth.low_battery);

@@ -24,6 +24,7 @@ pub mod privacy;
 pub mod shelf;
 pub mod stats;
 pub mod timer;
+pub mod updates;
 pub mod voice;
 
 use std::any::Any;
@@ -121,6 +122,8 @@ pub struct Peek {
     pub key: Option<&'static str>,
     /// Window brought to the front when the peek is clicked (instead of `page`).
     pub focus: Option<isize>,
+    /// Link opened when the peek is clicked (instead of `page`).
+    pub open: Option<String>,
     /// Show right away, pushing a visible peek back into the queue
     /// (feedback for a key press is useless when it arrives late).
     pub instant: bool,
@@ -139,6 +142,7 @@ impl Peek {
             page: None,
             key: None,
             focus: None,
+            open: None,
             instant: false,
         }
     }
@@ -148,6 +152,10 @@ impl Peek {
     }
     pub fn focus(mut self, hwnd: isize) -> Self {
         self.focus = (hwnd != 0).then_some(hwnd);
+        self
+    }
+    pub fn open(mut self, url: impl Into<String>) -> Self {
+        self.open = Some(url.into());
         self
     }
     pub fn trailing(mut self, t: Trailing) -> Self {
@@ -330,5 +338,6 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(locks::Locks::new()),
         Box::new(osd::Osd::new()),
         Box::new(bluetooth::Bluetooth::new()),
+        Box::new(updates::Updates::new()),
     ]
 }

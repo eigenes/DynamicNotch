@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Update check**: once a day the notch asks GitHub whether a newer release is out and peeks once per new version; click the peek to open the release page. The tray menu gets **Check for updates** (or **Update to …** when one is out), and `dynamic-notch update` checks from the command line. Nothing is downloaded automatically. Turn it off with `updates = false` under `[modules]`.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added

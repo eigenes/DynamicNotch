@@ -30,6 +30,8 @@ pub const CMD_FULLSCREEN: u32 = 303;
 pub const CMD_EDIT_CONFIG: u32 = 400;
 pub const CMD_OPEN_FOLDER: u32 = 401;
 pub const CMD_RELOAD: u32 = 402;
+pub const CMD_UPDATE_CHECK: u32 = 500;
+pub const CMD_UPDATE_OPEN: u32 = 501;
 pub const CMD_QUIT: u32 = 999;
 
 pub struct MenuState {
@@ -42,6 +44,10 @@ pub struct MenuState {
     pub blur: bool,
     pub hover: bool,
     pub hide_fullscreen: bool,
+    /// The Updates module is on.
+    pub updates: bool,
+    /// A newer version found by the last update check.
+    pub update: Option<String>,
 }
 
 pub struct Tray {
@@ -162,6 +168,12 @@ fn build(s: &MenuState) -> HMENU {
         append(menu, CMD_OPEN_FOLDER, "Open settings folder", false);
         append(menu, CMD_RELOAD, "Reload settings", false);
         separator(menu);
+        if s.updates {
+            match &s.update {
+                Some(v) => append(menu, CMD_UPDATE_OPEN, &format!("Update to {v}…"), false),
+                None => append(menu, CMD_UPDATE_CHECK, "Check for updates", false),
+            }
+        }
         append(menu, CMD_QUIT, "Quit", false);
         menu
     }
