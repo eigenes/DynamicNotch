@@ -1,11 +1,11 @@
-; Inno Setup 6.3+ script for Dynamic Notch.
+﻿; Inno Setup 6.3+ script for Dynamic Notch.
 ;
 ; One setup.exe for both architectures: it installs the ARM64 build on Windows
 ; on ARM and the x64 build everywhere else. Installs per user into
 ; %LOCALAPPDATA%\Programs\Dynamic Notch, so no admin rights are needed.
 ;
 ; The release workflow builds it with:
-;   iscc /DAppVersion=0.2.0 /DX64Exe=<path> /DArm64Exe=<path> /DOutputDir=<dir> installer\dynamic-notch.iss
+;   iscc /DAppVersion=0.3.0 /DX64Exe=<path> /DArm64Exe=<path> /DOutputDir=<dir> installer\dynamic-notch.iss
 ; Locally, after building both targets, plain `iscc installer\dynamic-notch.iss` works.
 
 #ifndef AppVersion
@@ -64,6 +64,10 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
+[CustomMessages]
+english.RemoveSavedKeys=Also remove the API keys Dynamic Notch saved in the Windows Credential Manager?%n%nKeys in .env files and environment variables are not touched.
+german.RemoveSavedKeys=Auch die API-Schlüssel entfernen, die Dynamic Notch in der Windows-Anmeldeinformationsverwaltung gespeichert hat?%n%nSchlüssel in .env-Dateien und Umgebungsvariablen bleiben erhalten.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -93,8 +97,26 @@ const
   RunValue = 'DynamicNotch';
   WM_CLOSE = $0010;
 
+  CRED_TYPE_GENERIC = 1;
+
 var
   NotchWasRunning: Boolean;
+
+function CredDeleteW(TargetName: String; CredType, Flags: Cardinal): Integer;
+  external 'CredDeleteW@advapi32.dll stdcall delayload';
+
+{ Delete the keys the app saved under "DynamicNotch/<VAR>" (src/sys/secrets.rs).
+  Keep this list in step with the key variables the app can store. A key that
+  was never saved just fails to delete. }
+procedure RemoveSavedKeys;
+begin
+  CredDeleteW('DynamicNotch/GEMINI_API_KEY', CRED_TYPE_GENERIC, 0);
+  CredDeleteW('DynamicNotch/OPENROUTER_API_KEY', CRED_TYPE_GENERIC, 0);
+  CredDeleteW('DynamicNotch/ANTHROPIC_API_KEY', CRED_TYPE_GENERIC, 0);
+  CredDeleteW('DynamicNotch/OPENAI_API_KEY', CRED_TYPE_GENERIC, 0);
+  CredDeleteW('DynamicNotch/CUSTOM_AI_API_KEY', CRED_TYPE_GENERIC, 0);
+  CredDeleteW('DynamicNotch/GROQ_API_KEY', CRED_TYPE_GENERIC, 0);
+end;
 
 function WasRunning: Boolean;
 begin
@@ -137,10 +159,16 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Cmd: String;
 begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
   { Drop "Start with Windows" only if it points at this install, not at a
     portable copy elsewhere. Settings in %APPDATA%\DynamicNotch are kept. }
-  if CurUninstallStep = usPostUninstall then
-    if RegQueryStringValue(HKCU, RunKey, RunValue, Cmd) then
-      if Pos(Lowercase(ExpandConstant('{app}')), Lowercase(Cmd)) > 0 then
-        RegDeleteValue(HKCU, RunKey, RunValue);
+  if RegQueryStringValue(HKCU, RunKey, RunValue, Cmd) then
+    if Pos(Lowercase(ExpandConstant('{app}')), Lowercase(Cmd)) > 0 then
+      RegDeleteValue(HKCU, RunKey, RunValue);
+  { Saved API keys stay unless the user says otherwise (a portable copy may
+    still use them). A silent uninstall keeps them. }
+  if not UninstallSilent then
+    if MsgBox(CustomMessage('RemoveSavedKeys'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      RemoveSavedKeys;
 end;
