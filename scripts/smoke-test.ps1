@@ -108,9 +108,14 @@ function Install([string] $file) {
     Invoke-Timed $file @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER') 120
 }
 
+# unins000.exe starts a copy of itself from %TEMP% (_iu*.tmp) and exits at
+# once; the copy does the work, its [Code] steps last. Wait for it too.
 function Uninstall {
     $u = Join-Path $InstallDir 'unins000.exe'
     [void](Invoke-Timed $u @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 120)
+    if (-not (Wait-Until { -not (Get-Process -Name '_iu*' -ErrorAction SilentlyContinue) } 120)) {
+        Write-Host '  timeout: the uninstaller is still running after 120 s'
+    }
 }
 
 # What the notch and this machine look like when the notch will not show.
