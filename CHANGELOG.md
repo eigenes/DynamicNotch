@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Layout manager.** Reorder the notch's tabs or hide them (hidden tabs still open from their shortcut and peeks), choose the large home card (Media or Clock) and which tiles show on Home.
 - **Shortcut recorder.** Click a shortcut in settings and press the new keys; duplicates are flagged.
 - **One-click Claude Code hook.** Installs or removes the Stop and Notification hooks in `~/.claude/settings.json`, keeping everything else and writing a backup first.
+- **Update check**: once a day the notch asks GitHub whether a newer release is out and peeks once per new version; click the peek to open the release page. The tray menu gets **Check for updates** (or **Update to …** when one is out), and `dynamic-notch update` checks from the command line. Nothing is downloaded automatically. Turn it off with `updates = false` under `[modules]`.
 
 ### Fixed
 

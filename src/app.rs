@@ -1241,13 +1241,18 @@ impl App {
                     self.input.click = Some((d, p));
                 }
             }
-            Mode::Peek => match self.peek.as_ref().and_then(|a| a.peek.focus) {
-                Some(h) => {
+            Mode::Peek => match self.peek.as_ref().map(|a| (a.peek.focus, a.peek.open.clone())) {
+                Some((Some(h), _)) => {
                     sys::activate_window(h);
                     self.peek = None;
                     self.next_peek();
                 }
-                None => {
+                Some((None, Some(url))) => {
+                    sys::shell_open(&url);
+                    self.peek = None;
+                    self.next_peek();
+                }
+                _ => {
                     let page = self.peek.as_ref().and_then(|a| a.peek.page);
                     self.expand(page);
                 }
@@ -1358,6 +1363,8 @@ impl App {
             blur: self.cfg.appearance.blur,
             hover: self.cfg.general.expand_on_hover,
             hide_fullscreen: self.cfg.general.hide_in_fullscreen,
+            updates: self.cfg.modules.updates,
+            update: crate::modules::updates::available().map(|r| r.version),
         }
     }
 
@@ -1409,6 +1416,12 @@ impl App {
             tray::CMD_SETUP => panel::open(Open::Setup(SetupKind::Rerun)),
             tray::CMD_OPEN_FOLDER => sys::shell_open(&crate::util::app_dir().to_string_lossy()),
             tray::CMD_RELOAD => self.reload_config(),
+            tray::CMD_UPDATE_CHECK => self.broadcast(SystemEvent::Command { verb: "update".into(), args: vec![] }),
+            tray::CMD_UPDATE_OPEN => {
+                if let Some(r) = crate::modules::updates::available() {
+                    sys::shell_open(&r.url);
+                }
+            }
             tray::CMD_QUIT => self.quit(),
             _ => {}
         }

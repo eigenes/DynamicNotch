@@ -79,6 +79,7 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 | **Bluetooth** | Connect and disconnect peeks with the device's battery level, plus a low-battery warning. | `DeviceWatcher`, GATT Battery Service |
 | **System Stats** | CPU, RAM and GPU load on the home page, sampled only while the notch is open. | `GetSystemTimes`, PDH GPU counters |
 | **Claude Code** | Tells you when Claude finishes or needs you. Click the peek to bring its terminal back. | Stop and Notification hooks |
+| **Updates** | Checks once a day for a new release and peeks once per new version. Click it to open the release page. | GitHub Releases API |
 
 ## Install
 
@@ -91,7 +92,7 @@ The installer and exe aren't code-signed yet, so SmartScreen may warn the first 
 
 **Requirements:** Windows 10 version 1903 or later. Windows 11 is recommended for the frosted glass.
 
-To update, run the newer setup.exe: it closes the running notch, updates it in place and starts it again. With the zip, quit the notch from the tray and replace the exe. Either way your settings live in `%APPDATA%\DynamicNotch` and are kept, also when you uninstall.
+The notch tells you when a new version is out: a peek once per release, and **Update to …** in the tray menu (or **Check for updates** to ask right away). To update, run the newer setup.exe: it closes the running notch, updates it in place and starts it again. With the zip, quit the notch from the tray and replace the exe. Either way your settings live in `%APPDATA%\DynamicNotch` and are kept, also when you uninstall.
 
 ## Hotkeys
 
@@ -172,6 +173,7 @@ dynamic-notch ask "convert 72F to C"            # ask the AI
 dynamic-notch expand timer                      # open the notch on a tab
 dynamic-notch settings [section]                # open settings, e.g. "settings ai"
 dynamic-notch setup                             # run the setup wizard again
+dynamic-notch update                            # check for a new release now
 dynamic-notch toggle | expand | collapse | ai | reload | quit
 ```
 
@@ -207,7 +209,8 @@ Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is 
 
 ## Privacy
 
-- No telemetry, no accounts, no update checks.
+- No telemetry, no accounts.
+- Once a day the notch asks GitHub whether a newer release exists: one anonymous request to `api.github.com`, with no identifier other than the app version in the user agent. Nothing is downloaded or installed; the peek only opens the release page. Turn it off with `updates = false` under `[modules]`, or untick **Updates** in the tray's Modules menu.
 - Clipboard history is kept in memory only and cleared when you quit. Content that password managers mark as sensitive is never read.
 - Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq.
 - API keys are never written to the config or the log. Keys added in settings are stored encrypted in the Windows Credential Manager. Testing a key sends one request to that provider and nothing else.
