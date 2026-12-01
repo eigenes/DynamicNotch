@@ -276,8 +276,8 @@ $installLocation = (Get-ItemProperty $UninstallKey).InstallLocation
 Uninstall
 Check 'program files removed' (Wait-Until { -not (Test-Path $Exe) } 30)
 Check 'uninstall entry removed' (Wait-Until { -not (Test-Path $UninstallKey) } 10)
+Check '"Start with Windows" entry removed' (Wait-Until { $null -eq (& $runValue) } 15)
 $left = & $runValue
-Check '"Start with Windows" entry removed' ($null -eq $left)
 if ($left) { Write-Host "  Run entry left: $left`n  install location: $installLocation" }
 Check 'settings folder kept' (Test-Path $cfg)
 Check 'saved API key kept by a silent uninstall' ((cmdkey "/list:$TestCred" | Out-String) -match [regex]::Escape($TestCred))
