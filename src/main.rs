@@ -46,7 +46,9 @@ fn main() {
 
     let Some(_instance) = ipc::acquire_single_instance() else {
         // Already running: hand our command line to the existing instance.
-        let cmd = if args.is_empty() { vec!["expand".to_string()] } else { args };
+        // A plain launch (Start menu, desktop shortcut) means "I want to change
+        // something", so it opens Settings.
+        let cmd = if args.is_empty() { vec!["settings".to_string()] } else { args };
         ipc::send_to_running(&cmd);
         return;
     };

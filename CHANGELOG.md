@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **Settings is easier to find.** The open notch has a gear in its top-right corner, a left-click on the tray icon opens Settings (it used to open the notch; right-click still shows the menu), and starting Dynamic Notch again while it runs, from the Start menu or a shortcut, opens Settings instead of the notch.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

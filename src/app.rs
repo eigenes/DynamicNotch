@@ -452,8 +452,10 @@ impl App {
             }
             WM_APP_TRAY => {
                 let ev = (lp.0 as u32) & 0xFFFF;
+                // Left-click (or Enter/Space on the icon) opens Settings, as
+                // tray apps usually do; right-click shows the menu (window.rs).
                 if ev == NIN_SELECT || ev == NIN_KEYSELECT || ev == WM_LBUTTONUP {
-                    self.toggle();
+                    panel::open(Open::Settings(None));
                 }
                 Some(LRESULT(0))
             }
@@ -2209,8 +2211,20 @@ fn draw_expanded(
         }
         x += ts + 4.0;
     }
-    // status (right)
-    let mut rx = full.right() - PAD;
+    // status (right): the Settings gear sits in the corner, indicators to its left
+    let gear = Rect::new(full.right() - PAD - ts, hy, ts, ts);
+    let gear_style = ButtonStyle {
+        fg: palette::TEXT_DIM,
+        bg: Color::white(0.0),
+        hover_bg: Color::white(0.08),
+        radius: 10.0,
+        icon_scale: 0.5,
+    };
+    if ui.icon_button(gear, Icon::Settings, gear_style) {
+        panel::open(Open::Settings(None));
+        ui.fx.collapse = true;
+    }
+    let mut rx = gear.x - 6.0;
     for ind in indicators.iter().rev() {
         if let Some((level, charging)) = ind.battery {
             let label = format!("{:.0}%", level * 100.0);

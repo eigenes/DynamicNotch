@@ -26,7 +26,7 @@ pub const COPYDATA_MAGIC: usize = 0x4E4F_5443; // "NOTC"
 pub const HELP: &str = "Dynamic Notch — a MacBook-style notch for Windows
 
 USAGE:
-  dynamic-notch                      start (or bring up) the notch
+  dynamic-notch                      start the notch (if it is running: open settings)
   dynamic-notch notify <title> [body]
   dynamic-notch progress <name> <0-100|done|cancel>
   dynamic-notch timer <minutes>

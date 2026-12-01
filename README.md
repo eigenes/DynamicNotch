@@ -84,7 +84,7 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 ## Install
 
 1. Download `dynamic-notch-…-windows-setup.exe` from the [latest release](https://github.com/eigenes/DynamicNotch/releases/latest) and run it. It installs the right build for your PC (x64 or ARM64) into `%LOCALAPPDATA%\Programs\Dynamic Notch`, needs no admin rights, and adds a Start menu entry and an uninstaller.
-2. The setup wizard opens on first start: pick your modules and look, add AI and dictation keys if you want them, and you're done. Settings is always one right-click on the notch or the tray icon away.
+2. The setup wizard opens on first start: pick your modules and look, add AI and dictation keys if you want them, and you're done. Settings is always one click away: the gear in the open notch, the tray icon, or the Start menu entry while the notch is running.
 
 **Portable instead:** download the zip for your PC (`windows-x64` for most Intel and AMD PCs, `windows-arm64` for Snapdragon and other Windows on ARM PCs), unzip it anywhere and run `dynamic-notch.exe`. Nothing else to install.
 
@@ -109,7 +109,7 @@ Every shortcut can be changed or turned off in the `[hotkeys]` section of the co
 
 ## Configuration
 
-Open **Settings** from the tray icon, by right-clicking the notch, or with `dynamic-notch settings`. Nearly every option has a control there, and changes apply right away. **Layout** reorders or hides the notch's tabs and picks the home cards.
+Open **Settings** with the gear in the top-right corner of the open notch, by clicking the tray icon, by starting Dynamic Notch again from the Start menu while it runs, or with `dynamic-notch settings`. Right-click the notch or the tray icon for the quick menu. Nearly every option has a control there, and changes apply right away. **Layout** reorders or hides the notch's tabs and picks the home cards.
 
 Under the hood, settings live in `%APPDATA%\DynamicNotch\config.toml`, which is created with comments on first start. You can also edit it by hand (tray → **Open config.toml**); changes apply as soon as you save the file.
 

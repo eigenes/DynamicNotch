@@ -262,7 +262,7 @@ impl Wizard {
         l.y += cx.para(intro, l.x, l.y, l.w, TextStyle::new(14.0, palette::TEXT_DIM)) + 20.0;
         let tips: &[(char, &str)] = &[
             (glyph::HOME, "Hover the notch or press Ctrl+Alt+N to open it."),
-            (glyph::SETTINGS, "Right-click it, or use the tray icon, for Settings."),
+            (glyph::SETTINGS, "The gear in the open notch, or the tray icon, opens Settings."),
             (glyph::KEY, "API keys are optional: everything else works without one."),
         ];
         for (g, t) in tips {
