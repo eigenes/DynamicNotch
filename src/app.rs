@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_LONGDATE, TIME_NOSECONDS};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SetWindowRgn, HDC,
-    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::System::Power::RegisterPowerSettingNotification;
@@ -38,11 +39,12 @@ use crate::modules::{
     self, Activity, CardSize, Cx, Effects, Indicator, Key, Module, ModuleId, Peek, Slot, SystemEvent, Trailing,
 };
 use crate::pacer::Pacer;
+use crate::panel::{self, Open, SetupKind};
 use crate::sys::dragdrop::{self, DropEvent};
 use crate::tray::{self, MenuState, Tray};
 use crate::ui::{ButtonStyle, Input, Ui};
 use crate::util::{palette, Color, Rect, SendHwnd};
-use crate::window::{WM_APP_BUS, WM_APP_DRAG, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_TRAY};
+use crate::window::{WM_APP_BUS, WM_APP_DRAG, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_HOTKEYS, WM_APP_TRAY};
 use crate::{ipc, log, sys};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
@@ -67,6 +69,10 @@ const TRIM_DELAY: Duration = Duration::from_secs(3);
 const VERIFY_EVERY: Duration = Duration::from_millis(400);
 /// A keyboard grab may take a moment to become the foreground window.
 const FOCUS_GRACE: Duration = Duration::from_secs(1);
+/// While hidden for a fullscreen window, how often to look again. Catches a
+/// video leaving fullscreen (or closing) on the notch's screen while another
+/// screen has the focus, which raises no event we listen to.
+const FS_RECHECK: Duration = Duration::from_secs(2);
 
 static NOTCH_HWND: AtomicIsize = AtomicIsize::new(0);
 /// A peek would be visible right now (not hidden, not expanded).
@@ -204,11 +210,16 @@ pub struct App {
     region: Option<(i32, i32, i32, i32)>,
     region_anim: Option<Rect>,
     fs_hidden: bool,
+    /// Next fullscreen re-check while `fs_hidden` (see `FS_RECHECK`).
+    fs_check_at: Option<Instant>,
     user_hidden: bool,
     shown_once: bool,
 
     tray: Option<Tray>,
     hotkeys: Vec<hotkeys::Registered>,
+    /// The settings window is recording a shortcut: global hotkeys are off
+    /// and a config reload must not bring them back (see `WM_APP_HOTKEYS`).
+    hotkeys_suspended: bool,
     msg_taskbar_created: u32,
     accent: Color,
     hooks: Vec<HWINEVENTHOOK>,
@@ -281,10 +292,12 @@ impl App {
             region: None,
             region_anim: None,
             fs_hidden: false,
+            fs_check_at: None,
             user_hidden: false,
             shown_once: false,
             tray: None,
             hotkeys: Vec::new(),
+            hotkeys_suspended: false,
             msg_taskbar_created: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) },
             accent: Color::white(0.92),
             hooks: Vec::new(),
@@ -446,6 +459,10 @@ impl App {
             }
             WM_APP_FOREGROUND => {
                 self.on_foreground_changed();
+                Some(LRESULT(0))
+            }
+            WM_APP_HOTKEYS => {
+                self.suspend_hotkeys(wp.0 == 0);
                 Some(LRESULT(0))
             }
             WM_INPUT => {
@@ -746,6 +763,42 @@ impl App {
         self.modules.iter().position(|m| m.id() == id)
     }
 
+    /// Pages shown in the tab strip after Home: `layout.tabs` order first,
+    /// then built-in order, without `layout.hidden_tabs`. Hidden pages stay
+    /// reachable (`page_available` ignores the layout): hotkeys, peeks, cards
+    /// and `dynamic-notch expand <page>` still open them.
+    fn tab_ids(&self) -> Vec<ModuleId> {
+        let avail: Vec<ModuleId> = self
+            .modules
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| self.started[*i] && m.has_page())
+            .map(|(_, m)| m.id())
+            .collect();
+        let layout = &self.cfg.layout;
+        order_tabs(&avail, &layout.tabs, |id| layout.tab_hidden(id))
+    }
+
+    /// What the home page shows: the large card's module (None = clock),
+    /// the small tiles top to bottom, and whether any large card (media) has
+    /// something to show at all.
+    fn home_cards(&self) -> (Option<usize>, Vec<usize>, bool) {
+        let started = |i: &usize| self.started[*i];
+        let any_large =
+            (0..self.modules.len()).filter(started).find(|&i| self.modules[i].card() == Some(CardSize::Large));
+        let large = if self.cfg.layout.home_large == "clock" { None } else { any_large };
+        let eligible: Vec<ModuleId> = (0..self.modules.len())
+            .filter(started)
+            .filter(|&i| self.modules[i].card() == Some(CardSize::Small))
+            .map(|i| self.modules[i].id())
+            .collect();
+        let tiles = pick_tiles(&eligible, &self.cfg.layout.home_tiles)
+            .into_iter()
+            .filter_map(|id| self.module_index(id))
+            .collect();
+        (large, tiles, any_large.is_some())
+    }
+
     fn refresh_activity(&mut self) {
         let mut acts: Vec<Activity> = Vec::new();
         self.indicators.clear();
@@ -796,6 +849,13 @@ impl App {
         if self.verify_at.is_some_and(|t| t <= now + Duration::from_millis(2)) {
             self.verify_at = None;
             self.verify_input_state();
+        }
+        if self.fs_check_at.is_some_and(|t| t <= now + Duration::from_millis(2)) {
+            self.fs_check_at = None;
+            self.check_fullscreen();
+            if !self.fs_hidden {
+                self.raise();
+            }
         }
         self.process_timeouts(now);
         if self.trim_at.is_some_and(|t| t <= now + Duration::from_millis(2)) {
@@ -850,6 +910,11 @@ impl App {
         }
         if let Some(t) = self.trim_at {
             consider(t);
+        }
+        if self.fs_hidden {
+            consider(*self.fs_check_at.get_or_insert(now + FS_RECHECK));
+        } else {
+            self.fs_check_at = None;
         }
         if self.mode == Mode::Expanded && self.page == HOME {
             consider(now + Duration::from_secs(15));
@@ -1039,6 +1104,11 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
             }
         }
+        if on && self.fs_hidden {
+            // Opened by hotkey over a fullscreen window: now that the notch
+            // has the focus it shows (our own foreground change raises no event).
+            self.check_fullscreen();
+        }
         self.request_frame();
     }
 
@@ -1171,13 +1241,18 @@ impl App {
                     self.input.click = Some((d, p));
                 }
             }
-            Mode::Peek => match self.peek.as_ref().and_then(|a| a.peek.focus) {
-                Some(h) => {
+            Mode::Peek => match self.peek.as_ref().map(|a| (a.peek.focus, a.peek.open.clone())) {
+                Some((Some(h), _)) => {
                     sys::activate_window(h);
                     self.peek = None;
                     self.next_peek();
                 }
-                None => {
+                Some((None, Some(url))) => {
+                    sys::shell_open(&url);
+                    self.peek = None;
+                    self.next_peek();
+                }
+                _ => {
                     let page = self.peek.as_ref().and_then(|a| a.peek.page);
                     self.expand(page);
                 }
@@ -1262,6 +1337,8 @@ impl App {
                 self.push_peek(Peek::new(Icon::Bell, palette::BLUE, title, body).duration_ms(4500));
             }
             "claude" => self.push_peek(claude_peek(&rest)),
+            "settings" | "preferences" => panel::open(Open::Settings(rest.first().and_then(|s| settings_section(s)))),
+            "setup" => panel::open(Open::Setup(SetupKind::Rerun)),
             "quit" | "exit" => self.quit(),
             _ => self.broadcast(SystemEvent::Command { verb, args: rest }),
         }
@@ -1286,6 +1363,8 @@ impl App {
             blur: self.cfg.appearance.blur,
             hover: self.cfg.general.expand_on_hover,
             hide_fullscreen: self.cfg.general.hide_in_fullscreen,
+            updates: self.cfg.modules.updates,
+            update: crate::modules::updates::available().map(|r| r.version),
         }
     }
 
@@ -1333,8 +1412,16 @@ impl App {
                 }
                 sys::shell_open(&path.to_string_lossy());
             }
+            tray::CMD_SETTINGS => panel::open(Open::Settings(None)),
+            tray::CMD_SETUP => panel::open(Open::Setup(SetupKind::Rerun)),
             tray::CMD_OPEN_FOLDER => sys::shell_open(&crate::util::app_dir().to_string_lossy()),
             tray::CMD_RELOAD => self.reload_config(),
+            tray::CMD_UPDATE_CHECK => self.broadcast(SystemEvent::Command { verb: "update".into(), args: vec![] }),
+            tray::CMD_UPDATE_OPEN => {
+                if let Some(r) = crate::modules::updates::available() {
+                    sys::shell_open(&r.url);
+                }
+            }
             tray::CMD_QUIT => self.quit(),
             _ => {}
         }
@@ -1367,6 +1454,9 @@ impl App {
     }
 
     fn register_hotkeys(&mut self) {
+        if self.hotkeys_suspended {
+            return; // `suspend_hotkeys(false)` registers from the then-current config
+        }
         let (ok, errors) = hotkeys::register_all(self.hwnd, &self.cfg.hotkeys);
         self.hotkeys = ok;
         self.dictate_vk = hotkeys::parse(&self.cfg.hotkeys.dictate).map_or(0, |(_, vk)| vk as u16);
@@ -1377,6 +1467,47 @@ impl App {
                     .duration_ms(5000)
                     .key("hotkeys"),
             );
+        }
+    }
+
+    /// `WM_APP_HOTKEYS` from the settings window: off while it records a
+    /// shortcut (so the keys reach it), back on afterwards.
+    fn suspend_hotkeys(&mut self, suspend: bool) {
+        if suspend == self.hotkeys_suspended {
+            return;
+        }
+        log!("global hotkeys {}", if suspend { "suspended" } else { "resumed" });
+        if suspend {
+            hotkeys::unregister_all(self.hwnd);
+            self.hotkeys.clear();
+            // An unregistered hotkey's key-down now reaches raw input too.
+            self.dictate_vk = 0;
+            self.hotkeys_suspended = true;
+        } else {
+            self.hotkeys_suspended = false;
+            self.register_hotkeys();
+        }
+    }
+
+    /// Open the setup wizard when it is due: on the very first run, or once
+    /// after an update for users with AI or dictation on but no key for
+    /// either. Otherwise the current setup version is recorded silently.
+    /// Returns whether the wizard was opened.
+    pub fn offer_setup(&mut self, first_run: bool) -> bool {
+        let seen = if first_run { 0 } else { sys::state::load().setup_version };
+        let has = |var: &str| sys::dotenv::get(var).is_some();
+        let due = setup_due(first_run, seen, &self.cfg, has);
+        match due {
+            SetupDue::Open(kind) => {
+                log!("opening setup: {kind:?}");
+                panel::open(Open::Setup(kind));
+                true
+            }
+            SetupDue::MarkDone => {
+                sys::state::mark_setup_done(false);
+                false
+            }
+            SetupDue::Nothing => false,
         }
     }
 
@@ -1478,21 +1609,30 @@ impl App {
         }
         self.check_fullscreen();
         if !self.fs_hidden {
-            unsafe {
-                let _ =
-                    SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+            self.raise();
+        }
+    }
+
+    /// Back on top of the z-order (the taskbar and fullscreen windows push in front).
+    fn raise(&self) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 
     fn check_fullscreen(&mut self) {
-        let hide = self.cfg.general.hide_in_fullscreen && unsafe { is_fullscreen_on(self.monitor, self.hwnd) };
+        let fs = if self.cfg.general.hide_in_fullscreen {
+            unsafe { fullscreen_window_on(self.monitor, self.hwnd) }
+        } else {
+            None
+        };
+        let hide = fs.is_some();
         if hide != self.fs_hidden {
             self.fs_hidden = hide;
             if hide {
                 self.collapse();
             }
-            log!("fullscreen hidden = {hide}");
+            log!("fullscreen hidden = {hide} ({})", fs.as_deref().unwrap_or("-"));
             self.request_frame();
         }
     }
@@ -1526,10 +1666,7 @@ impl App {
             Mode::Expanded => {
                 let content_w = ap.expanded_width - 2.0 * PAD;
                 let content_h = if self.page == HOME {
-                    let tiles = (0..self.modules.len())
-                        .filter(|&i| self.started[i] && self.modules[i].card() == Some(CardSize::Small))
-                        .count();
-                    if tiles >= HOME_TILES {
+                    if self.home_cards().1.len() >= HOME_TILES {
                         HOME_HEIGHT_TALL
                     } else {
                         HOME_HEIGHT
@@ -1740,14 +1877,12 @@ impl App {
         let secondary = self.secondary.clone();
         let mut bars: Option<(Rect, Color, bool)> = None;
         let tabs: Vec<(ModuleId, Icon, String)> = std::iter::once((HOME, Icon::Home, "Home".to_string()))
-            .chain(
-                self.modules
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, m)| self.started[*i] && m.has_page())
-                    .map(|(_, m)| (m.id(), m.icon(), m.title().to_string())),
-            )
+            .chain(self.tab_ids().into_iter().filter_map(|id| {
+                let m = &self.modules[self.module_index(id)?];
+                Some((id, m.icon(), m.title().to_string()))
+            }))
             .collect();
+        let home = if self.page == HOME { self.home_cards() } else { (None, Vec::new(), false) };
 
         {
             let mut p = Painter::new(dc.clone(), &self.gfx, &mut self.res, scale, off.x as f32, off.y as f32);
@@ -1786,8 +1921,9 @@ impl App {
                         ui.p.alpha = 1.0;
                     }
                 }
-                let opaque = if ap.blur { ap.expanded_opacity } else { ap.expanded_opacity.max(0.95) };
-                let bg_alpha = lerp(ap.collapsed_opacity, opaque, a_glass);
+                // without blur the body is solid black: translucency only makes
+                // sense when there is a blurred backdrop behind it
+                let bg_alpha = if ap.blur { lerp(ap.collapsed_opacity, ap.expanded_opacity, a_glass) } else { 1.0 };
                 if let Some(g) = gfx::notch_path(&p, body, a_r, a_ear) {
                     p.fill_geometry(&g, Color::black(bg_alpha));
                 }
@@ -1831,7 +1967,7 @@ impl App {
                     ui.interactive = a_exp > 0.85 && self.mode == Mode::Expanded;
                     let tw = self.cfg.appearance.expanded_width;
                     let full = Rect::new(body.cx() - tw * 0.5, body.y, tw, target_h.max(body.h));
-                    draw_expanded(&mut ui, full, &mut self.modules, &self.started, &tabs, self.page, &self.indicators);
+                    draw_expanded(&mut ui, full, &mut self.modules, &tabs, &home, self.page, &self.indicators);
                     ui.p.reset_local();
                 }
                 ui.p.alpha = 1.0;
@@ -2049,8 +2185,8 @@ fn draw_expanded(
     ui: &mut Ui,
     full: Rect,
     modules: &mut [Box<dyn Module>],
-    started: &[bool],
     tabs: &[(ModuleId, Icon, String)],
+    home: &(Option<usize>, Vec<usize>, bool),
     page: ModuleId,
     indicators: &[Indicator],
 ) {
@@ -2094,22 +2230,19 @@ fn draw_expanded(
 
     let content = Rect::new(full.x + PAD, full.y + HEADER_H, full.w - 2.0 * PAD, full.h - HEADER_H - BOTTOM_PAD);
     if page == HOME {
-        draw_home(ui, content, modules, started);
+        draw_home(ui, content, modules, home);
     } else if let Some(i) = modules.iter().position(|m| m.id() == page) {
         modules[i].draw_page(ui, content);
     }
 }
 
-fn draw_home(ui: &mut Ui, r: Rect, modules: &mut [Box<dyn Module>], started: &[bool]) {
-    let large = (0..modules.len()).find(|&i| started[i] && modules[i].card() == Some(CardSize::Large));
-    let smalls: Vec<usize> = (0..modules.len())
-        .filter(|&i| started[i] && modules[i].card() == Some(CardSize::Small))
-        .take(HOME_TILES)
-        .collect();
+/// `home` is `App::home_cards`: large card, small tiles, anything playing.
+fn draw_home(ui: &mut Ui, r: Rect, modules: &mut [Box<dyn Module>], home: &(Option<usize>, Vec<usize>, bool)) {
+    let (large, smalls, playing) = (home.0, &home.1, home.2);
     let (left, right) = if smalls.is_empty() { (r, Rect::default()) } else { r.split_left((r.w * 0.58).round(), 12.0) };
     match large {
         Some(i) => modules[i].draw_card(ui, left),
-        None => draw_clock_card(ui, left),
+        None => draw_clock_card(ui, left, !playing),
     }
     if !smalls.is_empty() {
         let n = smalls.len() as f32;
@@ -2122,7 +2255,9 @@ fn draw_home(ui: &mut Ui, r: Rect, modules: &mut [Box<dyn Module>], started: &[b
     }
 }
 
-fn draw_clock_card(ui: &mut Ui, r: Rect) {
+/// `idle_hint`: say "Nothing playing" (off when media plays but the layout
+/// asks for the clock anyway).
+fn draw_clock_card(ui: &mut Ui, r: Rect, idle_hint: bool) {
     ui.card(r, false);
     let st = unsafe { GetLocalTime() };
     let mut tbuf = [0u16; 64];
@@ -2140,6 +2275,9 @@ fn draw_clock_card(ui: &mut Ui, r: Rect) {
         &TextStyle::new(42.0, palette::TEXT).semibold().display(),
     );
     ui.p.text(&date, Rect::new(inner.x, inner.y + 52.0, inner.w, 20.0), &TextStyle::new(13.0, palette::TEXT_DIM));
+    if !idle_hint {
+        return;
+    }
     let hint = Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0);
     ui.p.icon(Icon::Music, Rect::new(hint.x, hint.y + 2.0, 16.0, 16.0), palette::TEXT_FAINT);
     ui.p.text(
@@ -2173,18 +2311,11 @@ unsafe extern "system" fn win_event_cb(
     }
 }
 
-unsafe fn is_fullscreen_on(mon: HMONITOR, own: HWND) -> bool {
-    let fg = GetForegroundWindow();
-    if fg.is_invalid() || fg == own {
-        return false;
-    }
-    let mut cls = [0u16; 64];
-    let n = GetClassNameW(fg, &mut cls);
-    let class = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
-    // Desktop, taskbar and shell overlays (Start, Alt+Tab, Task View, flyouts)
-    // cover the screen but are not fullscreen apps.
-    if matches!(
-        class.as_str(),
+/// Desktop, taskbar and shell overlays (Start, Alt+Tab, Task View, flyouts)
+/// cover the screen but are not fullscreen apps.
+fn is_shell_class(class: &str) -> bool {
+    matches!(
+        class,
         "Progman"
             | "WorkerW"
             | "Shell_TrayWnd"
@@ -2195,24 +2326,35 @@ unsafe fn is_fullscreen_on(mon: HMONITOR, own: HWND) -> bool {
             | "TaskSwitcherWnd"
             | "ForegroundStaging"
             | "TopLevelWindowForOverflowXamlIsland"
-    ) {
-        return false;
-    }
-    if MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != mon {
-        return false;
-    }
-    // The shell's own verdict covers D3D exclusive fullscreen and presentations.
-    if let Ok(state) = SHQueryUserNotificationState() {
-        if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
-            return true;
-        }
-    }
-    // A maximized window is never "fullscreen" (matters with an auto-hide taskbar).
-    if IsZoomed(fg).as_bool() {
+    )
+}
+
+unsafe fn class_of(h: HWND) -> String {
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(h, &mut cls);
+    String::from_utf16_lossy(&cls[..n.max(0) as usize])
+}
+
+unsafe fn window_pid(h: HWND) -> u32 {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    pid
+}
+
+/// Hidden by DWM: on another virtual desktop, a suspended UWP app, …
+unsafe fn is_cloaked(h: HWND) -> bool {
+    let mut v = 0u32;
+    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut u32 as *mut _, 4).is_ok() && v != 0
+}
+
+/// The window covers all of `mon` without a caption. A maximized window
+/// never counts (matters with an auto-hide taskbar).
+unsafe fn covers_monitor(h: HWND, mon: HMONITOR) -> bool {
+    if IsZoomed(h).as_bool() {
         return false;
     }
     let mut wr = RECT::default();
-    if GetWindowRect(fg, &mut wr).is_err() {
+    if GetWindowRect(h, &mut wr).is_err() {
         return false;
     }
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -2220,13 +2362,72 @@ unsafe fn is_fullscreen_on(mon: HMONITOR, own: HWND) -> bool {
         return false;
     }
     let m = mi.rcMonitor;
-    let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+    let style = GetWindowLongW(h, GWL_STYLE) as u32;
     let has_caption = style & WS_CAPTION.0 == WS_CAPTION.0;
-    let fs = wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom && !has_caption;
-    if fs {
-        crate::log!("fullscreen window: class={class} rect=({},{},{},{})", wr.left, wr.top, wr.right, wr.bottom);
+    wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom && !has_caption
+}
+
+/// The class of a fullscreen window on `mon`, if there is one.
+///
+/// When the foreground window is an app on `mon`, it decides alone (plus the
+/// shell's verdict on D3D exclusive fullscreen / presentations). Otherwise
+/// (the focus is on another screen, or on the shell or one of our own
+/// windows) the z-order is walked from the top: the first ordinary app
+/// window on `mon` decides, so a fullscreen video keeps the notch hidden
+/// while the user works on another screen.
+unsafe fn fullscreen_window_on(mon: HMONITOR, own: HWND) -> Option<String> {
+    let fg = GetForegroundWindow();
+    if fg == own {
+        return None; // the notch itself took the keyboard (hotkey): stay visible
     }
-    fs
+    let me = std::process::id();
+    if !fg.is_invalid() && window_pid(fg) != me {
+        let class = class_of(fg);
+        if !is_shell_class(&class) && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon {
+            if let Ok(state) = SHQueryUserNotificationState() {
+                if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
+                    return Some(class);
+                }
+            }
+            return covers_monitor(fg, mon).then_some(class);
+        }
+    }
+    let mut next = GetTopWindow(None).ok();
+    // bounded in case the z-order changes under us
+    for _ in 0..4096 {
+        let Some(w) = next.filter(|w| !w.is_invalid()) else { break };
+        next = GetWindow(w, GW_HWNDNEXT).ok();
+        if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() {
+            continue;
+        }
+        let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        // tool palettes, click-through overlays (game/recording HUDs), widgets
+        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+            continue;
+        }
+        if MonitorFromWindow(w, MONITOR_DEFAULTTONULL) != mon || is_cloaked(w) || window_pid(w) == me {
+            continue;
+        }
+        let class = class_of(w);
+        if matches!(class.as_str(), "Progman" | "WorkerW") {
+            return None; // reached the desktop
+        }
+        if is_shell_class(&class) {
+            continue; // taskbar, Start, flyouts sit above everything
+        }
+        if covers_monitor(w, mon) {
+            return Some(class);
+        }
+        // Always-on-top extras (picture-in-picture, sticky notes) and owned
+        // popups (a player's fullscreen controls, dialogs) float over a
+        // fullscreen window without replacing it: look further down.
+        let owned = GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        if owned || ex & WS_EX_TOPMOST.0 != 0 {
+            continue;
+        }
+        return None;
+    }
+    None
 }
 
 fn monitors() -> Vec<HMONITOR> {
@@ -2313,5 +2514,196 @@ fn leak_page(p: &str) -> ModuleId {
         "shelf" => "shelf",
         "ports" => "ports",
         _ => HOME,
+    }
+}
+
+/// Tab strip order: ids listed in `order` first (each once, only those in
+/// `avail`), then the rest of `avail` in its built-in order; `hidden` ids are
+/// left out.
+fn order_tabs(avail: &[ModuleId], order: &[String], hidden: impl Fn(&str) -> bool) -> Vec<ModuleId> {
+    let mut out: Vec<ModuleId> = Vec::with_capacity(avail.len());
+    let listed = order.iter().filter_map(|o| avail.iter().copied().find(|a| *a == o.as_str()));
+    for id in listed.chain(avail.iter().copied()) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out.retain(|id| !hidden(id));
+    out
+}
+
+/// Home tiles (at most `HOME_TILES`): the `wanted` ids in their order, or
+/// with none configured every `eligible` one in built-in order. `eligible`
+/// are the modules with a small card to show right now.
+fn pick_tiles(eligible: &[ModuleId], wanted: &[String]) -> Vec<ModuleId> {
+    let mut out: Vec<ModuleId> = Vec::with_capacity(HOME_TILES);
+    if wanted.is_empty() {
+        out.extend(eligible.iter().copied().take(HOME_TILES));
+        return out;
+    }
+    for id in wanted.iter().filter_map(|w| eligible.iter().copied().find(|e| *e == w.as_str())) {
+        if out.len() == HOME_TILES {
+            break;
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Settings sections reachable with `dynamic-notch settings <section>`.
+const SETTINGS_SECTIONS: &[&str] = &[
+    "general",
+    "appearance",
+    "layout",
+    "hotkeys",
+    "modules",
+    "ai",
+    "dictation",
+    "media",
+    "timer",
+    "clipboard",
+    "downloads",
+    "battery",
+    "locks",
+    "shelf",
+    "ports",
+    "osd",
+    "bluetooth",
+    "claude",
+    "about",
+];
+
+/// Map a section name from the command line onto its static id.
+fn settings_section(s: &str) -> Option<&'static str> {
+    SETTINGS_SECTIONS.iter().copied().find(|k| k.eq_ignore_ascii_case(s.trim()))
+}
+
+#[derive(Debug, PartialEq)]
+enum SetupDue {
+    Open(SetupKind),
+    /// Nothing to ask: record the current setup version silently.
+    MarkDone,
+    Nothing,
+}
+
+/// Whether the setup wizard is due at start. `seen` is the setup version the
+/// user last finished or skipped; `has_key` says whether a key variable is
+/// set (environment, `.env` or Credential Manager).
+fn setup_due(first_run: bool, seen: u32, cfg: &config::Config, has_key: impl Fn(&str) -> bool) -> SetupDue {
+    if first_run {
+        return SetupDue::Open(SetupKind::FirstRun);
+    }
+    if seen >= sys::state::SETUP_VERSION {
+        return SetupDue::Nothing;
+    }
+    let m = &cfg.modules;
+    // A custom endpoint may need no key at all: only dictation's key counts then.
+    let ai_key = cfg.ai.provider().id != "custom" && has_key(cfg.ai.key_var());
+    if (m.ai || m.voice) && !ai_key && !has_key(config::GROQ_KEY_VAR) {
+        SetupDue::Open(SetupKind::Update)
+    } else {
+        SetupDue::MarkDone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_wizard_timing() {
+        let cfg = config::Config::default();
+        let none = |_: &str| false;
+        let gemini = |v: &str| v == config::GEMINI_KEY_VAR;
+        let groq = |v: &str| v == config::GROQ_KEY_VAR;
+        let openai = |v: &str| v == config::OPENAI_KEY_VAR;
+        let current = sys::state::SETUP_VERSION;
+
+        // first start: always the full wizard, keys or not
+        assert_eq!(setup_due(true, 0, &cfg, gemini), SetupDue::Open(SetupKind::FirstRun));
+        // update from 0.2.0 without any key: the short wizard, once
+        assert_eq!(setup_due(false, 0, &cfg, none), SetupDue::Open(SetupKind::Update));
+        // ...and never again once finished or skipped ("Not now")
+        assert_eq!(setup_due(false, current, &cfg, none), SetupDue::Nothing);
+        // update with a key for the configured provider or for dictation: no wizard
+        assert_eq!(setup_due(false, 0, &cfg, gemini), SetupDue::MarkDone);
+        assert_eq!(setup_due(false, 0, &cfg, groq), SetupDue::MarkDone);
+        // a key for a provider that is not the configured one does not count
+        assert_eq!(setup_due(false, 0, &cfg, openai), SetupDue::Open(SetupKind::Update));
+
+        // AI and dictation both off: nothing needs a key
+        let mut off = config::Config::default();
+        off.modules.ai = false;
+        off.modules.voice = false;
+        assert_eq!(setup_due(false, 0, &off, none), SetupDue::MarkDone);
+
+        // a custom endpoint may run without a key, but a missing Groq key still counts
+        let mut custom = config::Config::default();
+        custom.ai.provider = "custom".into();
+        let custom_key = |v: &str| v == config::CUSTOM_KEY_VAR;
+        assert_eq!(setup_due(false, 0, &custom, custom_key), SetupDue::Open(SetupKind::Update));
+        custom.modules.voice = false;
+        custom.modules.ai = false;
+        assert_eq!(setup_due(false, 0, &custom, none), SetupDue::MarkDone);
+    }
+
+    #[test]
+    fn cli_settings_sections_match_the_window() {
+        let mut window: Vec<&str> = crate::panel::section_ids().collect();
+        let mut cli = SETTINGS_SECTIONS.to_vec();
+        window.sort_unstable();
+        cli.sort_unstable();
+        assert_eq!(cli, window, "`settings <section>` and the settings sidebar differ");
+        for id in SETTINGS_SECTIONS {
+            assert!(crate::ipc::HELP.contains(id), "`dynamic-notch --help` does not list the settings section {id}");
+            assert_eq!(settings_section(&id.to_uppercase()), Some(*id));
+        }
+        assert_eq!(settings_section("nope"), None);
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn tab_order() {
+        let avail = ["timer", "voice", "clipboard", "ai"];
+        // empty config = built-in order
+        let none = |_: &str| false;
+        assert_eq!(order_tabs(&avail, &[], none), avail);
+        // listed first, duplicates / unknown / home ignored, the rest follow
+        let order = strings(&["ai", "home", "nope", "clipboard", "ai"]);
+        assert_eq!(order_tabs(&avail, &order, none), ["ai", "clipboard", "timer", "voice"]);
+        // hidden tabs are left out wherever they would be
+        let layout =
+            crate::config::LayoutCfg { hidden_tabs: strings(&["clipboard", "timer", "shelf"]), ..Default::default() };
+        assert_eq!(order_tabs(&avail, &order, |id| layout.tab_hidden(id)), ["ai", "voice"]);
+        // a listed module that isn't running gets no tab
+        assert_eq!(order_tabs(&["timer"], &strings(&["ai", "timer"]), none), ["timer"]);
+    }
+
+    #[test]
+    fn home_tiles() {
+        let eligible = ["timer", "stats", "clipboard", "downloads", "shelf"];
+        // automatic: built-in order, capped
+        assert_eq!(pick_tiles(&eligible, &[]), ["timer", "stats", "clipboard", "downloads"]);
+        // configured: that order, nothing else; empty or stopped ones skipped
+        let wanted = strings(&["shelf", "ports", "timer", "shelf"]);
+        assert_eq!(pick_tiles(&eligible, &wanted), ["shelf", "timer"]);
+        // capped as well
+        let wanted = strings(&["shelf", "downloads", "clipboard", "stats", "timer"]);
+        assert_eq!(pick_tiles(&eligible, &wanted).len(), HOME_TILES);
+        // nothing to show
+        assert!(pick_tiles(&[], &wanted).is_empty());
+    }
+
+    #[test]
+    fn settings_sections() {
+        assert_eq!(settings_section("AI"), Some("ai"));
+        assert_eq!(settings_section(" layout "), Some("layout"));
+        assert_eq!(settings_section("about"), Some("about"));
+        assert_eq!(settings_section("nonsense"), None);
     }
 }

@@ -481,6 +481,18 @@ fn read_snapshot(s: &Session, last_key: &mut String, last_art: &mut Option<Image
     snap
 }
 
+/// One-shot read of what is playing right now: the artwork and whether it
+/// plays. Blocking; for the setup wizard's illustration. WinRT must be
+/// initialised on the calling thread.
+pub fn current_art() -> Option<(ImageData, bool)> {
+    let mgr = Manager::RequestAsync().ok()?.join().ok()?;
+    let s = mgr.GetCurrentSession().ok()?;
+    let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let art = props.Thumbnail().ok().and_then(|t| load_thumbnail(&t))?;
+    let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|st| st == Status::Playing).unwrap_or(false);
+    Some((art, playing))
+}
+
 fn load_thumbnail(r: &windows::Storage::Streams::IRandomAccessStreamReference) -> Option<ImageData> {
     let stream = r.OpenReadAsync().ok()?.join().ok()?;
     let size = stream.Size().ok()? as u32;

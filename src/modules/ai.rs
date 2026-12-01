@@ -1,10 +1,12 @@
-//! Quick AI prompt (Ctrl+Alt+Space by default) backed by the Gemini API
-//! (Google AI Studio) through its OpenAI-compatible endpoint.
+//! Quick AI prompt (Ctrl+Alt+Space by default) backed by an OpenAI-compatible
+//! chat completions endpoint: Gemini (default), OpenRouter, Anthropic,
+//! OpenAI or a custom server (see [`crate::config::PROVIDERS`]).
 //!
-//! The API key is read from GEMINI_API_KEY, or OPENROUTER_API_KEY when the
-//! endpoint is OpenRouter (environment or a git-ignored `.env` file) — never
-//! from config.toml. Responses stream in
-//! over SSE on a background thread.
+//! The API key is normally saved in Settings (Windows Credential Manager);
+//! the provider's variable (e.g. GEMINI_API_KEY) in the environment or a
+//! git-ignored `.env` file still works and wins. It is looked up on every
+//! request, so a key saved in Settings works right away, and it never goes
+//! into config.toml. Responses stream in over SSE on a background thread.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -139,11 +141,18 @@ impl Ai {
         if prompt.is_empty() || self.streaming {
             return;
         }
-        let key_var = self.cfg.key_var();
-        let Some(key) = dotenv::get(key_var) else {
-            self.error = Some(format!("No API key — add {key_var}=… to a .env file (see .env.example)"));
+        let provider = self.cfg.provider();
+        let key_var = provider.key_var;
+        // a custom (local) server usually needs no key
+        let key = dotenv::get(key_var);
+        if key.is_none() && provider.id != "custom" {
+            self.error = Some(no_key_message(provider.name, key_var));
             return;
-        };
+        }
+        if self.cfg.endpoint().trim().is_empty() {
+            self.error = Some("No endpoint set: enter your server's URL in Settings → Ask AI.".into());
+            return;
+        }
         let Some(bus) = self.bus.clone() else { return };
         if let Some(t) = self.current.take() {
             self.history.push(t);
@@ -169,16 +178,16 @@ impl Ai {
         messages.push(json!({ "role": "user", "content": prompt }));
         self.current = Some(Turn { user: prompt, assistant: String::new() });
 
-        let body = json!({
+        let mut body = json!({
             "model": self.cfg.model,
             "messages": messages,
             "stream": true,
-            "max_tokens": self.cfg.max_tokens,
         });
+        body[max_tokens_field(provider.id)] = json!(self.cfg.max_tokens);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let gen = self.gen;
-        let endpoint = self.cfg.endpoint.clone();
+        let endpoint = self.cfg.endpoint().to_string();
         let _ = std::thread::Builder::new()
             .name("ai-request".into())
             .spawn(move || request(endpoint, key_var, key, body, gen, cancel, bus));
@@ -189,12 +198,38 @@ impl Ai {
     }
 }
 
-fn request(endpoint: String, key_var: &str, key: String, body: Value, gen: u64, cancel: Arc<AtomicBool>, bus: Bus) {
-    let headers = [
-        ("Authorization", format!("Bearer {key}")),
-        ("Content-Type", "application/json".to_string()),
-        ("Accept", "text/event-stream".to_string()),
-    ];
+/// Where to get help when there is no key (shown in the error area).
+fn no_key_message(provider: &str, key_var: &str) -> String {
+    format!(
+        "No {provider} API key. Add it in Settings (tray → Settings…, or run `dynamic-notch settings`). \
+         {key_var} in the environment or a .env file also works."
+    )
+}
+
+/// OpenAI's newer models reject `max_tokens` and want `max_completion_tokens`;
+/// Gemini, OpenRouter, Anthropic and local servers take `max_tokens`.
+fn max_tokens_field(provider: &str) -> &'static str {
+    if provider == "openai" {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    }
+}
+
+fn request(
+    endpoint: String,
+    key_var: &str,
+    key: Option<String>,
+    body: Value,
+    gen: u64,
+    cancel: Arc<AtomicBool>,
+    bus: Bus,
+) {
+    let mut headers =
+        vec![("Content-Type", "application/json".to_string()), ("Accept", "text/event-stream".to_string())];
+    if let Some(key) = &key {
+        headers.push(("Authorization", format!("Bearer {key}")));
+    }
     let payload = body.to_string().into_bytes();
     let mut parser = http::SseParser::default();
     let mut raw = Vec::new();
@@ -238,8 +273,8 @@ fn request(endpoint: String, key_var: &str, key: String, body: Value, gen: u64, 
                     .unwrap_or_else(|| format!("HTTP {status}"))
             });
             let hint = match status {
-                401 | 403 => format!(" (check {key_var})"),
-                402 => " (out of OpenRouter credits)".into(),
+                401 | 403 => format!(" (check {key_var} in Settings)"),
+                402 => " (out of credits)".into(),
                 429 => " (rate or free-tier limit reached, try again later)".into(),
                 _ => String::new(),
             };
@@ -551,11 +586,11 @@ impl Module for Ai {
             }
         } else {
             self.text_h = 0.0;
-            let key_var = self.cfg.key_var();
-            let hint = if dotenv::get(key_var).is_some() {
+            let provider = self.cfg.provider();
+            let hint = if provider.id == "custom" || dotenv::get(provider.key_var).is_some() {
                 "Enter to send · Esc to close · Ctrl+V to paste".to_string()
             } else {
-                format!("Add {key_var} to a .env file to enable AI")
+                format!("Add a {} key in Settings to enable AI", provider.name)
             };
             ui.p.text(&hint, Rect::new(area.x + 4.0, area.y, area.w, 22.0), &TextStyle::new(12.0, palette::TEXT_FAINT));
         }
@@ -646,5 +681,15 @@ mod tests {
         assert_eq!(error_message(&openai).as_deref(), Some("bad model"));
         assert_eq!(error_message(&gemini).as_deref(), Some("API key not valid"));
         assert_eq!(error_message(&json!({ "choices": [] })), None);
+    }
+
+    #[test]
+    fn max_tokens_per_provider() {
+        assert_eq!(max_tokens_field("openai"), "max_completion_tokens");
+        for p in ["gemini", "openrouter", "anthropic", "custom"] {
+            assert_eq!(max_tokens_field(p), "max_tokens");
+        }
+        let msg = no_key_message("Gemini", "GEMINI_API_KEY");
+        assert!(msg.contains("Settings") && msg.contains("GEMINI_API_KEY"), "{msg}");
     }
 }

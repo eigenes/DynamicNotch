@@ -5,6 +5,8 @@ pub mod clip;
 pub mod dotenv;
 pub mod dragdrop;
 pub mod http;
+pub mod secrets;
+pub mod state;
 pub mod stt;
 
 use std::time::{Duration, SystemTime};

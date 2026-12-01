@@ -6,8 +6,10 @@
 //! focused when you started (the text also stays on the clipboard).
 //!
 //! The hotkey works two ways: tap it to start and tap again to stop, or hold
-//! it while talking and let go to finish. The API key comes from GROQ_API_KEY
-//! (environment or a git-ignored `.env` file), never from config.toml.
+//! it while talking and let go to finish. The Groq API key is saved in
+//! Settings → Dictation (Windows Credential Manager); GROQ_API_KEY in the
+//! environment or a git-ignored `.env` file also works. It is looked up each
+//! time, and never stored in config.toml.
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -130,7 +132,7 @@ impl Voice {
                     Icon::Mic,
                     palette::ORANGE,
                     "Dictation needs a Groq API key",
-                    format!("Add {}=… to .env", stt::KEY_VAR),
+                    "Add it in Settings → Dictation".to_string(),
                 )
                 .key("voice")
                 .duration_ms(5000)
@@ -239,7 +241,7 @@ impl Voice {
             Phase::Idle => match &self.error {
                 Some((title, e)) => (title.to_string(), e.clone()),
                 None if dotenv::get(stt::KEY_VAR).is_none() => {
-                    ("Dictation".into(), format!("Add {}=… to your .env file to enable it", stt::KEY_VAR))
+                    ("Dictation".into(), "Add a Groq API key in Settings → Dictation to enable it".to_string())
                 }
                 None => ("Dictation".into(), format!("Tap {hk} to start and stop, or hold it while you talk")),
             },

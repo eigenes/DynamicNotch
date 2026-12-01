@@ -172,7 +172,7 @@ fn api_error(status: u16, body: &[u8]) -> String {
         .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| format!("HTTP {status}"));
     let hint = match status {
-        401 => " (check GROQ_API_KEY)",
+        401 => " (check your Groq key in Settings → Dictation)",
         413 => " (recording too long)",
         429 => " (rate limited, try again shortly)",
         _ => "",
@@ -284,7 +284,7 @@ mod tests {
     fn errors() {
         assert_eq!(
             api_error(401, br#"{"error":{"message":"Invalid API Key"}}"#),
-            "Invalid API Key (check GROQ_API_KEY)"
+            "Invalid API Key (check your Groq key in Settings → Dictation)"
         );
         assert_eq!(api_error(500, b"oops"), "HTTP 500");
     }
