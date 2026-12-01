@@ -245,7 +245,13 @@ Check 'log has no panic or fatal error' ((Read-Log) -notmatch 'PANIC|fatal:')
 
 Step 'Hot reload'
 $cfg = Join-Path $Data 'config.toml'
-[IO.File]::WriteAllText($cfg, ((Get-Content $cfg -Raw) -replace '(?m)^updates = true', 'updates = false'))
+# What the Settings window does: write config.toml, which the notch reloads.
+$text = (Get-Content $cfg -Raw) -replace '(?m)^updates = true', 'updates = false'
+$text = $text -replace '(?m)^start_with_windows = false', 'start_with_windows = true'
+[IO.File]::WriteAllText($cfg, $text)
+$runValue = { (Get-ItemProperty $RunKey -Name DynamicNotch -ErrorAction SilentlyContinue).DynamicNotch }
+Check '"Start with Windows" turned on from config.toml' (Wait-Until { (& $runValue) -match 'dynamic-notch\.exe' } 5)
+Write-Host "  Run entry: $(& $runValue)"
 Start-Sleep -Seconds 2
 Check 'notch survives a config change' ((Test-Notch) -and ((Read-Log) -notmatch 'PANIC'))
 [IO.File]::AppendAllText($cfg, "`n[appearance`n")
@@ -257,11 +263,13 @@ Check 'quit ends the process' (Stop-Notch)
 
 Step 'Uninstall (silent)'
 cmdkey "/generic:$TestCred" /user:DynamicNotch /pass:smoke-test *> $null
-Set-ItemProperty $RunKey -Name DynamicNotch -Value "`"$Exe`""
+$installLocation = (Get-ItemProperty $UninstallKey).InstallLocation
 Uninstall
 Check 'program files removed' (Wait-Until { -not (Test-Path $Exe) } 30)
 Check 'uninstall entry removed' (Wait-Until { -not (Test-Path $UninstallKey) } 10)
-Check '"Start with Windows" entry removed' ($null -eq (Get-ItemProperty $RunKey -Name DynamicNotch -ErrorAction SilentlyContinue))
+$left = & $runValue
+Check '"Start with Windows" entry removed' ($null -eq $left)
+if ($left) { Write-Host "  Run entry left: $left`n  install location: $installLocation" }
 Check 'settings folder kept' (Test-Path $cfg)
 Check 'saved API key kept by a silent uninstall' ((cmdkey "/list:$TestCred" | Out-String) -match [regex]::Escape($TestCred))
 cmdkey "/delete:$TestCred" *> $null
