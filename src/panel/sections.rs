@@ -161,6 +161,14 @@ pub const MODS: &[ModInfo] = &[
         page: false,
         tile: false,
     },
+    ModInfo {
+        id: "updates",
+        title: "Updates",
+        glyph: glyph::SYNC,
+        desc: "A daily check for a new release on GitHub",
+        page: false,
+        tile: false,
+    },
 ];
 
 pub fn mod_info(id: &str) -> Option<&'static ModInfo> {
@@ -183,6 +191,7 @@ fn module_flag<'a>(m: &'a mut Modules, id: &str) -> Option<&'a mut bool> {
         "osd" => &mut m.osd,
         "bluetooth" => &mut m.bluetooth,
         "stats" => &mut m.stats,
+        "updates" => &mut m.updates,
         _ => return None,
     })
 }
@@ -1654,6 +1663,31 @@ fn about(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay) {
     );
     if cx.button("ab.web", Rect::new(r.right() - 146.0, r.cy() - 16.0, 130.0, 32.0), "Website", Btn::Secondary, true) {
         sys::shell_open(env!("CARGO_PKG_HOMEPAGE"));
+    }
+    group(cx, l, "Updates");
+    match crate::modules::updates::available() {
+        Some(rel) => {
+            let label = format!("Version {} is available", rel.version);
+            let c = row(cx, l, &label, "Opens the release page on GitHub.", 140.0);
+            if cx.button("ab.upd.open", c, "See what's new", Btn::Primary, true) {
+                sys::shell_open(&rel.url);
+            }
+        }
+        None => {
+            let on = sh.cfg.modules.updates;
+            let desc = if on {
+                "Asks GitHub now. The result shows as a peek in the notch."
+            } else {
+                "Turn on Updates under Modules to check."
+            };
+            let c = row(cx, l, "Check for updates", desc, 140.0);
+            if cx.button("ab.upd.check", c, "Check now", Btn::Secondary, on) {
+                // the notch runs the check; don't block this window on the round trip
+                let _ = std::thread::Builder::new()
+                    .name("update-request".into())
+                    .spawn(|| crate::ipc::send_to_running(&["update".to_string()]));
+            }
+        }
     }
     group(cx, l, "Settings file");
     if let Some(e) = &sh.cfg_error {

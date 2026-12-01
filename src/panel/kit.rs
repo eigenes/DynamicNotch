@@ -66,6 +66,7 @@ pub mod glyph {
     pub const PULSE: char = '\u{E9D9}';
     pub const CAMERA: char = '\u{E714}';
     pub const STOP: char = '\u{E71A}';
+    pub const SYNC: char = '\u{E895}';
 }
 
 pub mod col {
