@@ -86,7 +86,8 @@ jobs:
       - name: Build setup.exe
         shell: pwsh
         run: |
-          & $env:ISCC /Qp "/DAppVersion=0.0.0-ci" `
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $env:ISCC /Qp "/DAppVersion=$version" `
             "/DX64Exe=$PWD\exe\dynamic-notch-x64\dynamic-notch.exe" `
             "/DArm64Exe=$PWD\exe\dynamic-notch-arm64\dynamic-notch.exe" `
             "/DOutputDir=$PWD\dist" installer\dynamic-notch.iss
@@ -96,3 +97,36 @@ jobs:
           name: dynamic-notch-setup
           path: dist/*.exe
           retention-days: 14
+
+  # Installs the setup.exe from above on a clean runner, upgrades over the last
+  # release, runs the notch and uninstalls it: scripts/smoke-test.ps1.
+  smoke:
+    name: smoke test (${{ matrix.arch }})
+    needs: installer
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dynamic-notch-setup
+          path: setup
+      - name: Download the last release's setup.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release download --repo ${{ github.repository }} --pattern '*-windows-setup.exe' --dir old
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $new = Get-ChildItem setup/*.exe | Select-Object -First 1
+          $old = Get-ChildItem old/*.exe | Select-Object -First 1
+          ./scripts/smoke-test.ps1 -Setup $new.FullName -ExpectVersion $version -OldSetup $old.FullName
