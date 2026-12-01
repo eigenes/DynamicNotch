@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Setup wizard.** On first start, a short guide walks through modules and look, Ask AI, dictation (with a microphone test), shortcuts and the Claude Code hook. Every step can be skipped. Existing users who have no AI or dictation key see a shorter version once after updating; "Not now" means it never asks again. Run it again from the tray or with `dynamic-notch setup`.
+- **Settings window.** Nearly every option in `config.toml` now has a control, grouped into sections: General, Appearance, Layout, Modules, Shortcuts, Ask AI, Dictation and one per module. Changes apply right away. Open it from the tray (**Settings…**), by right-clicking the notch, or with `dynamic-notch settings [section]`.
+- **API keys in the Windows Credential Manager.** Keys added in setup or settings are checked live with the provider, then stored encrypted per user. The environment and `.env` files still work and take priority, and settings shows where the active key comes from.
+- **More Ask AI providers.** Gemini, OpenRouter, Anthropic, OpenAI, or any OpenAI-compatible endpoint (Ollama, LM Studio). A key check fills the model list.
+- **Layout manager.** Reorder the notch's tabs or hide them (hidden tabs still open from their shortcut and peeks), choose the large home card (Media or Clock) and which tiles show on Home.
+- **Shortcut recorder.** Click a shortcut in settings and press the new keys; duplicates are flagged.
+- **One-click Claude Code hook.** Installs or removes the Stop and Notification hooks in `~/.claude/settings.json`, keeping everything else and writing a backup first.
+
+### Fixed
+
+- **Hide during fullscreen** now also works when the fullscreen video or game is on the notch's screen but you're working on another monitor.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added

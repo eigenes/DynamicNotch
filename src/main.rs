@@ -13,6 +13,8 @@ mod hotkeys;
 mod ipc;
 mod modules;
 mod pacer;
+mod panel;
+mod setup;
 mod sys;
 mod tray;
 mod ui;
@@ -59,6 +61,8 @@ fn main() {
         let _ = RoInitialize(RO_INIT_SINGLETHREADED);
     }
 
+    // Before `config::load`, which writes the default file when it is missing.
+    let first_run = !config::config_path().exists();
     let cfg = match config::load() {
         LoadResult::Ok(c) => c,
         LoadResult::Invalid(e) => {
@@ -67,7 +71,7 @@ fn main() {
         }
     };
 
-    if let Err(e) = run(cfg, args) {
+    if let Err(e) = run(cfg, args, first_run) {
         log!("fatal: {e}");
         let msg = util::wide(&format!("Dynamic Notch failed to start:\n\n{e}"));
         unsafe {
@@ -81,12 +85,18 @@ fn main() {
     }
 }
 
-fn run(cfg: config::Config, args: Vec<String>) -> windows::core::Result<()> {
+fn run(cfg: config::Config, args: Vec<String>, first_run: bool) -> windows::core::Result<()> {
     let hwnd = window::create()?;
     let app = app::App::new(hwnd, cfg)?;
     window::APP.with(|a| *a.borrow_mut() = Some(app));
     window::with_app(|a| a.start());
-    if !args.is_empty() {
+    // The wizard is offered on a plain start (or `setup`), never when a
+    // script launched us with a command such as `notify`.
+    let setup_arg = args.len() == 1 && args[0].eq_ignore_ascii_case("setup");
+    let offered = (args.is_empty() || setup_arg) && window::with_app(|a| a.offer_setup(first_run)).unwrap_or(false);
+    // Forwarding `setup` would switch the wizard just offered over to the rerun flow.
+    let forward = if setup_arg { !offered } else { !args.is_empty() };
+    if forward {
         window::with_app(|a| a.on_ipc(args));
     }
     window::run_message_loop();

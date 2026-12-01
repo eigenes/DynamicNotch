@@ -20,6 +20,9 @@ pub const WM_APP_BUS: u32 = WM_APP + 2;
 pub const WM_APP_TRAY: u32 = WM_APP + 3;
 pub const WM_APP_FOREGROUND: u32 = WM_APP + 4;
 pub const WM_APP_DRAG: u32 = WM_APP + 5;
+/// Sent by the settings window: wParam 0 = unregister global hotkeys (while a
+/// shortcut is being recorded), 1 = register them again.
+pub const WM_APP_HOTKEYS: u32 = WM_APP + 6;
 
 pub const CLASS_NAME: PCWSTR = w!("DynamicNotch.Window");
 

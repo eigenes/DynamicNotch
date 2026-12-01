@@ -29,6 +29,7 @@ pub struct Config {
     pub voice: VoiceCfg,
     pub osd: OsdCfg,
     pub bluetooth: BluetoothCfg,
+    pub layout: LayoutCfg,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -261,11 +262,15 @@ impl Default for BatteryCfg {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiCfg {
+    /// "gemini", "openrouter", "anthropic", "openai" or "custom" (any
+    /// OpenAI-compatible `endpoint`). Empty = inferred from `endpoint`.
+    pub provider: String,
     /// Model id for the endpoint below. The API key is never stored here: it
-    /// is read from the environment or a git-ignored `.env` file, see
-    /// [`AiCfg::key_var`].
+    /// is saved from Settings (Windows Credential Manager) or read from the
+    /// environment or a git-ignored `.env` file, see [`AiCfg::key_var`].
     pub model: String,
-    /// OpenAI-compatible chat completions endpoint (Gemini API by default).
+    /// OpenAI-compatible chat completions endpoint. Only used by the "custom"
+    /// provider; the presets bring their own (see [`AiCfg::endpoint`]).
     pub endpoint: String,
     pub max_tokens: u32,
     pub system_prompt: String,
@@ -273,22 +278,134 @@ pub struct AiCfg {
 
 pub const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
 pub const OPENROUTER_KEY_VAR: &str = "OPENROUTER_API_KEY";
+pub const ANTHROPIC_KEY_VAR: &str = "ANTHROPIC_API_KEY";
+pub const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
+/// Key for a custom endpoint (optional: local servers usually need none).
+pub const CUSTOM_KEY_VAR: &str = "CUSTOM_AI_API_KEY";
+/// Dictation (Groq Whisper).
+pub const GROQ_KEY_VAR: &str = "GROQ_API_KEY";
+
+/// A built-in Ask AI provider.
+pub struct Provider {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// OpenAI-compatible chat completions URL ("" for custom).
+    pub endpoint: &'static str,
+    pub key_var: &'static str,
+    pub default_model: &'static str,
+    /// Suggested model ids, best default first. A successful key check can
+    /// replace these with the provider's live model list.
+    pub models: &'static [&'static str],
+    /// Where to get a key.
+    pub key_url: &'static str,
+    /// One-line description for setup and settings.
+    pub blurb: &'static str,
+}
+
+pub const PROVIDERS: &[Provider] = &[
+    Provider {
+        id: "gemini",
+        name: "Gemini",
+        endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        key_var: GEMINI_KEY_VAR,
+        default_model: "gemini-3.5-flash-lite",
+        models: &["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+        key_url: "https://aistudio.google.com/apikey",
+        blurb: "Google AI Studio. The free tier is enough for quick questions.",
+    },
+    Provider {
+        id: "openrouter",
+        name: "OpenRouter",
+        endpoint: "https://openrouter.ai/api/v1/chat/completions",
+        key_var: OPENROUTER_KEY_VAR,
+        default_model: "google/gemini-3.5-flash-lite",
+        models: &["google/gemini-3.5-flash-lite", "anthropic/claude-haiku-5.5", "openai/gpt-5-mini"],
+        key_url: "https://openrouter.ai/keys",
+        blurb: "Hundreds of models from many vendors behind one key.",
+    },
+    Provider {
+        id: "anthropic",
+        name: "Anthropic",
+        endpoint: "https://api.anthropic.com/v1/chat/completions",
+        key_var: ANTHROPIC_KEY_VAR,
+        default_model: "claude-haiku-5-5",
+        models: &["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+        key_url: "https://platform.claude.com/settings/keys",
+        blurb: "Claude models from the Claude Developer Platform. Pay as you go.",
+    },
+    Provider {
+        id: "openai",
+        name: "OpenAI",
+        endpoint: "https://api.openai.com/v1/chat/completions",
+        key_var: OPENAI_KEY_VAR,
+        default_model: "gpt-5-mini",
+        models: &["gpt-5-mini", "gpt-5"],
+        key_url: "https://platform.openai.com/api-keys",
+        blurb: "GPT models from the OpenAI platform. Pay as you go.",
+    },
+    Provider {
+        id: "custom",
+        name: "Custom",
+        endpoint: "",
+        key_var: CUSTOM_KEY_VAR,
+        default_model: "",
+        models: &[],
+        key_url: "",
+        blurb: "Any OpenAI-compatible endpoint, e.g. Ollama or LM Studio on this PC.",
+    },
+];
+
+pub fn provider(id: &str) -> &'static Provider {
+    PROVIDERS.iter().find(|p| p.id == id).unwrap_or(&PROVIDERS[0])
+}
+
+/// Which preset an endpoint URL belongs to ("custom" if none).
+pub fn infer_provider(endpoint: &str) -> &'static str {
+    let e = endpoint.to_ascii_lowercase();
+    if e.contains("openrouter.ai") {
+        "openrouter"
+    } else if e.contains("generativelanguage.googleapis.com") {
+        "gemini"
+    } else if e.contains("api.anthropic.com") {
+        "anthropic"
+    } else if e.contains("api.openai.com") {
+        "openai"
+    } else {
+        "custom"
+    }
+}
 
 impl AiCfg {
-    /// The environment variable holding the key for this endpoint:
-    /// OPENROUTER_API_KEY for OpenRouter, GEMINI_API_KEY for everything else.
-    pub fn key_var(&self) -> &'static str {
-        if self.endpoint.contains("openrouter.ai") {
-            OPENROUTER_KEY_VAR
+    pub fn provider(&self) -> &'static Provider {
+        if self.provider.is_empty() {
+            // not sanitized yet (or an old file): go by the endpoint
+            provider(infer_provider(&self.endpoint))
         } else {
-            GEMINI_KEY_VAR
+            provider(&self.provider)
         }
+    }
+
+    /// The chat completions URL actually used.
+    pub fn endpoint(&self) -> &str {
+        let p = self.provider();
+        if p.id == "custom" {
+            &self.endpoint
+        } else {
+            p.endpoint
+        }
+    }
+
+    /// The environment variable / stored secret holding the key for the
+    /// selected provider.
+    pub fn key_var(&self) -> &'static str {
+        self.provider().key_var
     }
 }
 
 impl Default for AiCfg {
     fn default() -> Self {
         Self {
+            provider: String::new(),
             model: "gemini-3.5-flash-lite".into(),
             endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions".into(),
             max_tokens: 4096,
@@ -350,7 +467,7 @@ impl Default for PortsCfg {
 #[serde(default)]
 pub struct VoiceCfg {
     /// Groq speech-to-text model. The API key is never stored here: it is read
-    /// from GROQ_API_KEY (environment or a git-ignored `.env` file).
+    /// from GROQ_API_KEY (Settings → Dictation, the environment or a `.env` file).
     pub model: String,
     /// OpenAI-compatible API base URL.
     pub endpoint: String,
@@ -418,6 +535,36 @@ impl Default for BluetoothCfg {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutCfg {
+    /// Tab order in the open notch (module ids). Modules missing here keep
+    /// their built-in order after the listed ones. Empty = built-in order.
+    pub tabs: Vec<String>,
+    /// Tabs left out of the tab bar. The module keeps running, and hotkeys,
+    /// peeks and `dynamic-notch expand <page>` still open its page.
+    pub hidden_tabs: Vec<String>,
+    /// Large card on the home page: "media" (the clock while nothing plays)
+    /// or "clock".
+    pub home_large: String,
+    /// Small home tiles, top to bottom (module ids, at most 4 are shown).
+    /// Empty = every module with a tile, in built-in order. Tiles with
+    /// nothing to show are skipped.
+    pub home_tiles: Vec<String>,
+}
+
+impl Default for LayoutCfg {
+    fn default() -> Self {
+        Self { tabs: Vec::new(), hidden_tabs: Vec::new(), home_large: "media".into(), home_tiles: Vec::new() }
+    }
+}
+
+impl LayoutCfg {
+    pub fn tab_hidden(&self, id: &str) -> bool {
+        self.hidden_tabs.iter().any(|t| t == id)
+    }
+}
+
 pub fn config_path() -> PathBuf {
     app_dir().join("config.toml")
 }
@@ -452,10 +599,10 @@ fn migrate(c: &mut Config) {
     let has_openrouter_key = crate::sys::dotenv::get(OPENROUTER_KEY_VAR).is_some();
     let changed = migrate_ai(&mut c.ai, has_openrouter_key);
     if changed.endpoint {
-        set_value("ai", "endpoint", &format!("\"{}\"", c.ai.endpoint));
+        set("ai", "endpoint", &c.ai.endpoint);
     }
     if changed.model {
-        set_value("ai", "model", &format!("\"{}\"", c.ai.model));
+        set("ai", "model", &c.ai.model);
     }
 }
 
@@ -484,12 +631,39 @@ fn migrate_ai(ai: &mut AiCfg, has_openrouter_key: bool) -> Migrated {
     changed
 }
 
+/// Serializes read-modify-write of config.toml (tray, panel and migration).
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Persist a single `[section] key = value` change, serializing `value` as
+/// TOML (strings are quoted and escaped, vectors become inline arrays).
+pub fn set<T: Serialize + ?Sized>(section: &str, key: &str, value: &T) {
+    match toml_value(value) {
+        Some(v) => set_value(section, key, &v),
+        None => crate::log!("config: cannot serialize {section}.{key}"),
+    }
+}
+
+/// `value` as an inline TOML value, e.g. `"C:\\x"` or `[1, 2]`.
+pub fn toml_value<T: Serialize + ?Sized>(value: &T) -> Option<String> {
+    let v = toml::Value::try_from(value).ok()?;
+    Some(v.to_string())
+}
+
 /// Persist a single `[section] key = value` change while keeping the user's
-/// comments and formatting intact.
+/// comments and formatting intact. `value` must already be valid TOML (see
+/// [`set`] for plain Rust values).
 pub fn set_value(section: &str, key: &str, value: &str) {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = config_path();
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_TEMPLATE.to_string());
-    let mut out = Vec::new();
+    let out = replace_value(&text, section, key, value);
+    if out != text {
+        let _ = std::fs::write(&path, out);
+    }
+}
+
+fn replace_value(text: &str, section: &str, key: &str, value: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
     let mut in_section = false;
     let mut done = false;
     let mut section_seen = false;
@@ -497,7 +671,13 @@ pub fn set_value(section: &str, key: &str, value: &str) {
         let t = line.trim();
         if t.starts_with('[') && t.ends_with(']') {
             if in_section && !done {
+                // insert before the blank lines that separate sections
+                let mut tail = Vec::new();
+                while out.last().is_some_and(|l| l.trim().is_empty()) {
+                    tail.extend(out.pop());
+                }
                 out.push(format!("{key} = {value}"));
+                out.extend(tail);
                 done = true;
             }
             in_section = &t[1..t.len() - 1] == section;
@@ -519,7 +699,7 @@ pub fn set_value(section: &str, key: &str, value: &str) {
         }
         out.push(format!("{key} = {value}"));
     }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
+    out.join("\n") + "\n"
 }
 
 impl Config {
@@ -537,6 +717,12 @@ impl Config {
         self.voice.max_seconds = self.voice.max_seconds.clamp(5, 780);
         self.osd.volume_step = self.osd.volume_step.clamp(1, 25);
         self.bluetooth.low_battery = self.bluetooth.low_battery.min(100);
+        if !PROVIDERS.iter().any(|p| p.id == self.ai.provider) {
+            self.ai.provider = infer_provider(&self.ai.endpoint).to_string();
+        }
+        if !matches!(self.layout.home_large.as_str(), "media" | "clock") {
+            self.layout.home_large = "media".into();
+        }
         self
     }
 }
@@ -623,23 +809,26 @@ low_threshold = 20
 peek_on_plug = true
 
 [ai]
-# Gemini API (Google AI Studio). The API key is NOT stored here. Put it in a .env file:
-#   GEMINI_API_KEY=AIza...
-# (searched next to the exe, in the project folder and in %APPDATA%\DynamicNotch)
-# Get a free key at https://aistudio.google.com/apikey
+# API keys are NOT stored here. Add them in Settings (tray -> Settings...), which keeps
+# them encrypted in the Windows Credential Manager. GEMINI_API_KEY=... (or the provider's
+# variable) in the environment or a .env file also works and takes priority.
+# Get a free Gemini key at https://aistudio.google.com/apikey
 # Any Gemini model id. The default is fast and has the most generous free tier;
 # "gemini-3.8-flash" is smarter but slower, with far fewer free requests per day.
 # OpenRouter still works: set endpoint = "https://openrouter.ai/api/v1/chat/completions",
 # an OpenRouter model id, and OPENROUTER_API_KEY in your .env.
+# "gemini", "openrouter", "anthropic", "openai" or "custom" (uses endpoint below).
+# Easiest to change in Settings, which also stores the key for you.
+provider = "gemini"
 model = "gemini-3.5-flash-lite"
 endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 max_tokens = 4096
 system_prompt = "You are a quick assistant living in a small desktop notch. Answer concisely: prefer a few short sentences or a compact list. Plain text, no markdown headings."
 
 [voice]
-# Speech to text with Groq. The API key is NOT stored here. Put it in a .env file:
-#   GROQ_API_KEY=gsk_...
-# (same places as GEMINI_API_KEY). Get one at https://console.groq.com/keys
+# Speech to text with Groq. The API key is NOT stored here: add it in Settings -> Dictation,
+# or set GROQ_API_KEY=gsk_... in the environment or a .env file.
+# Get one at https://console.groq.com/keys
 model = "whisper-large-v3-turbo"
 endpoint = "https://api.groq.com/openai/v1"
 # "" = detect the language automatically, or e.g. "en", "de"
@@ -688,6 +877,16 @@ peek_on_connect = true
 peek_on_disconnect = true
 # Warn once when a connected device's battery drops to this percentage (0 = off)
 low_battery = 15
+
+[layout]
+# Tab order in the open notch; modules not listed follow in their usual order.
+tabs = []
+# Tabs to leave out of the tab bar (hotkeys and peeks still open them).
+hidden_tabs = []
+# Large home card: "media" (the clock while nothing plays) or "clock"
+home_large = "media"
+# Small home tiles, top to bottom; empty = automatic. At most 4 are shown.
+home_tiles = []
 "##;
 
 #[cfg(test)]
@@ -754,6 +953,32 @@ mod tests {
         };
         assert_eq!(migrate_ai(&mut local, false), Migrated::default());
         assert_eq!(local.model, "library/llama");
+    }
+
+    #[test]
+    fn set_value_quotes_and_inserts() {
+        let text = "[a]\nx = 1\n\n[b]\ny = 2\n";
+        let v = toml_value("C:\\Users\\\"me\"").unwrap();
+        let out = replace_value(text, "a", "p", &v);
+        let c: toml::Table = toml::from_str(&out).unwrap();
+        assert_eq!(c["a"]["p"].as_str(), Some("C:\\Users\\\"me\""));
+        assert!(out.contains("x = 1\np = "), "inserted at the end of [a]: {out}");
+        let out = replace_value(&out, "c", "list", &toml_value(&vec!["m", "t"]).unwrap());
+        let c: toml::Table = toml::from_str(&out).unwrap();
+        assert_eq!(c["c"]["list"].as_array().map(|a| a.len()), Some(2));
+        let out = replace_value(&out, "b", "y", "3");
+        assert!(out.contains("y = 3") && !out.contains("y = 2"));
+    }
+
+    #[test]
+    fn provider_inferred_from_endpoint() {
+        let c: Config = toml::from_str("[ai]\nendpoint = \"https://openrouter.ai/api/v1/chat/completions\"\n").unwrap();
+        let c = c.sanitized();
+        assert_eq!(c.ai.provider, "openrouter");
+        assert_eq!(c.ai.key_var(), OPENROUTER_KEY_VAR);
+        let d = Config::default().sanitized();
+        assert_eq!(d.ai.provider, "gemini");
+        assert_eq!(d.ai.endpoint(), PROVIDERS[0].endpoint);
     }
 
     #[test]

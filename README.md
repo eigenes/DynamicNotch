@@ -83,7 +83,7 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 ## Install
 
 1. Download `dynamic-notch-…-windows-setup.exe` from the [latest release](https://github.com/eigenes/DynamicNotch/releases/latest) and run it. It installs the right build for your PC (x64 or ARM64) into `%LOCALAPPDATA%\Programs\Dynamic Notch`, needs no admin rights, and adds a Start menu entry and an uninstaller.
-2. Right-click the notch or the tray icon to pick modules and a monitor, and to turn on **Start with Windows**.
+2. The setup wizard opens on first start: pick your modules and look, add AI and dictation keys if you want them, and you're done. Settings is always one right-click on the notch or the tray icon away.
 
 **Portable instead:** download the zip for your PC (`windows-x64` for most Intel and AMD PCs, `windows-arm64` for Snapdragon and other Windows on ARM PCs), unzip it anywhere and run `dynamic-notch.exe`. Nothing else to install.
 
@@ -108,7 +108,9 @@ Every shortcut can be changed or turned off in the `[hotkeys]` section of the co
 
 ## Configuration
 
-Settings live in `%APPDATA%\DynamicNotch\config.toml`, which is created with comments on first start. Changes apply as soon as you save the file. Open it from the tray with **Edit settings…**.
+Open **Settings** from the tray icon, by right-clicking the notch, or with `dynamic-notch settings`. Nearly every option has a control there, and changes apply right away. **Layout** reorders or hides the notch's tabs and picks the home cards.
+
+Under the hood, settings live in `%APPDATA%\DynamicNotch\config.toml`, which is created with comments on first start. You can also edit it by hand (tray → **Open config.toml**); changes apply as soon as you save the file.
 
 ```toml
 [general]
@@ -139,23 +141,24 @@ Every key is optional. A missing or invalid value falls back to its default, and
 
 ## AI and dictation keys
 
-Ask AI and dictation are optional; everything else works without a key. They read their keys from the environment or from a `.env` file, never from `config.toml`:
+Ask AI and dictation are optional; everything else works without a key. The easiest way to add one is **Settings → Ask AI** or **Settings → Dictation** (or the setup wizard): paste the key, press **Test & save**, and it is checked with the provider and stored encrypted in the Windows Credential Manager. Keys are never written to `config.toml` or the log.
 
-```ini
-# Ask AI: https://aistudio.google.com/apikey (the free tier is enough)
-GEMINI_API_KEY=AIza...
-# Dictation: https://console.groq.com/keys
-GROQ_API_KEY=gsk_...
-```
+| Feature | Provider | Key | Get one |
+| --- | --- | --- | --- |
+| Ask AI | Gemini (default, free tier) | `GEMINI_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| Ask AI | OpenRouter | `OPENROUTER_API_KEY` | [openrouter.ai/keys](https://openrouter.ai/keys) |
+| Ask AI | Anthropic | `ANTHROPIC_API_KEY` | [platform.claude.com](https://platform.claude.com/settings/keys) |
+| Ask AI | OpenAI | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
+| Ask AI | Any OpenAI-compatible endpoint | `CUSTOM_AI_API_KEY` (optional) | Ollama, LM Studio, … |
+| Dictation | Groq Whisper | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
 
-Ask AI can also go through OpenRouter, as it did in 0.1.0: set `endpoint = "https://openrouter.ai/api/v1/chat/completions"` and an OpenRouter `model` id in `[ai]`, and put `OPENROUTER_API_KEY` in `.env`. Any other OpenAI-compatible endpoint works too; it reads its key from `GEMINI_API_KEY`.
-
-Copy `.env.example` (in the zip, or in the install folder) to `.env` and fill in your keys. `%APPDATA%\DynamicNotch\.env` is the easiest place, since updates never touch it. The notch looks for `.env` in this order:
+You can still provide keys the old way, as environment variables or in a `.env` file (copy `.env.example`). These take priority over a key saved in settings, and settings tells you when one is in use. The notch looks for a key in this order:
 
 1. the process environment
-2. next to `dynamic-notch.exe`, then up to three parent folders
-3. the current working directory
+2. `.env` next to `dynamic-notch.exe`, then up to three parent folders
+3. `.env` in the current working directory
 4. `%APPDATA%\DynamicNotch\.env`
+5. the Windows Credential Manager (keys saved from settings)
 
 ## Scripting
 
@@ -167,6 +170,8 @@ dynamic-notch progress "Rendering" 42          # 0-100, then "done" or "cancel"
 dynamic-notch timer 25                          # start a 25 minute timer, 0 resets
 dynamic-notch ask "convert 72F to C"            # ask the AI
 dynamic-notch expand timer                      # open the notch on a tab
+dynamic-notch settings [section]                # open settings, e.g. "settings ai"
+dynamic-notch setup                             # run the setup wizard again
 dynamic-notch toggle | expand | collapse | ai | reload | quit
 ```
 
@@ -174,7 +179,7 @@ Run `dynamic-notch --help` for the full list.
 
 ## Claude Code hook
 
-Add `dynamic-notch claude` as a `Stop` and `Notification` hook in your Claude Code settings (`~/.claude/settings.json`). The exe needs to be on your `PATH`, or use its full path.
+The easiest way is **Settings → Claude Code → Install hooks** (also offered by the setup wizard). It adds the hooks below with the full path to the exe, keeps everything else in the file and writes a backup first. To set it up by hand, add `dynamic-notch claude` as a `Stop` and `Notification` hook in your Claude Code settings (`~/.claude/settings.json`). The exe needs to be on your `PATH`, or use its full path.
 
 ```json
 {
@@ -205,7 +210,7 @@ Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is 
 - No telemetry, no accounts, no update checks.
 - Clipboard history is kept in memory only and cleared when you quit. Content that password managers mark as sensitive is never read.
 - Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq.
-- API keys are never written to the config or the log.
+- API keys are never written to the config or the log. Keys added in settings are stored encrypted in the Windows Credential Manager. Testing a key sends one request to that provider and nothing else.
 
 ## Building from source
 
@@ -247,6 +252,8 @@ src/
   modules/       one file per module
   sys/           Windows helpers: audio, clipboard, drag and drop, HTTP, speech to text
   config.rs      config.toml, defaults and hot reload
+  panel/         settings window and setup wizard (own UI thread)
+  setup/         key checks and the Claude Code hook installer
   claude.rs      Claude Code hook bridge
 site/            the website, deployed to GitHub Pages
 installer/       Inno Setup script for the release setup.exe

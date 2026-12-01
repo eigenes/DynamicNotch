@@ -8,6 +8,8 @@
 //!   dynamic-notch progress "Rendering" 42        (0-100, "done" or "cancel")
 //!   dynamic-notch timer 25                        (start a 25 min timer)
 //!   dynamic-notch ask "convert 72F to C"           (ask the AI)
+//!   dynamic-notch settings [section]              (open the settings window)
+//!   dynamic-notch setup                           (run the setup wizard again)
 //!   dynamic-notch toggle | expand | collapse | ai | reload | quit
 
 use windows::core::{w, PCWSTR};
@@ -29,6 +31,11 @@ USAGE:
   dynamic-notch timer <minutes>
   dynamic-notch ask <prompt>         ask the AI (Gemini)
   dynamic-notch claude [--always]    Claude Code hook (reads the hook JSON on stdin)
+  dynamic-notch settings [section]   open settings (general, appearance, layout, hotkeys,
+                                     modules, ai, dictation, media, timer, clipboard,
+                                     downloads, battery, locks, shelf, ports, osd,
+                                     bluetooth, claude, about)
+  dynamic-notch setup                run the setup wizard again
   dynamic-notch toggle | expand | collapse | ai | reload | quit
 ";
 

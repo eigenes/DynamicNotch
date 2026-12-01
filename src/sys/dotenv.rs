@@ -6,6 +6,8 @@
 //!      (so `target\release\dynamic-notch.exe` finds the project's `.env`)
 //!   3. `.env` in the current working directory
 //!   4. `%APPDATA%\DynamicNotch\.env`
+//!   5. the Windows Credential Manager (keys saved from setup or settings,
+//!      see [`crate::sys::secrets`])
 //!
 //! `.env` is git-ignored; `.env.example` documents the expected keys.
 
@@ -13,18 +15,34 @@ use std::path::{Path, PathBuf};
 
 use crate::util::app_dir;
 
+/// Where a key was found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeySource {
+    /// The process environment.
+    Env,
+    /// A `.env` file.
+    File(PathBuf),
+    /// Saved from setup or settings (Credential Manager).
+    Vault,
+}
+
 pub fn get(key: &str) -> Option<String> {
+    lookup(key).map(|(v, _)| v)
+}
+
+/// The value of `key` and where it came from, in lookup order.
+pub fn lookup(key: &str) -> Option<(String, KeySource)> {
     if let Ok(v) = std::env::var(key) {
         if !v.trim().is_empty() {
-            return Some(v.trim().to_string());
+            return Some((v.trim().to_string(), KeySource::Env));
         }
     }
     for path in candidates() {
         if let Some(v) = read_key(&path, key) {
-            return Some(v);
+            return Some((v, KeySource::File(path)));
         }
     }
-    None
+    crate::sys::secrets::get(key).map(|v| (v, KeySource::Vault))
 }
 
 /// Where we would look, for error messages.

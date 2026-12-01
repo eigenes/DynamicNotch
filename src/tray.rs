@@ -30,6 +30,8 @@ pub const CMD_FULLSCREEN: u32 = 303;
 pub const CMD_EDIT_CONFIG: u32 = 400;
 pub const CMD_OPEN_FOLDER: u32 = 401;
 pub const CMD_RELOAD: u32 = 402;
+pub const CMD_SETTINGS: u32 = 403;
+pub const CMD_SETUP: u32 = 404;
 pub const CMD_QUIT: u32 = 999;
 
 pub struct MenuState {
@@ -135,6 +137,7 @@ fn build(s: &MenuState) -> HMENU {
         append(menu, CMD_TIMER, "Timer", false);
         append(menu, CMD_HIDE, "Hide notch", s.user_hidden);
         separator(menu);
+        append(menu, CMD_SETTINGS, "Settings…", false);
 
         let modules = CreatePopupMenu().unwrap_or_default();
         for (i, (name, on)) in s.modules.iter().enumerate() {
@@ -158,9 +161,10 @@ fn build(s: &MenuState) -> HMENU {
         append(menu, CMD_FULLSCREEN, "Hide in fullscreen apps", s.hide_fullscreen);
         append(menu, CMD_AUTOSTART, "Start with Windows", s.autostart);
         separator(menu);
-        append(menu, CMD_EDIT_CONFIG, "Edit settings…", false);
+        append(menu, CMD_EDIT_CONFIG, "Open config.toml", false);
         append(menu, CMD_OPEN_FOLDER, "Open settings folder", false);
         append(menu, CMD_RELOAD, "Reload settings", false);
+        append(menu, CMD_SETUP, "Run setup again…", false);
         separator(menu);
         append(menu, CMD_QUIT, "Quit", false);
         menu
