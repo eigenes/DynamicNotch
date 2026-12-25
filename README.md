@@ -155,7 +155,7 @@ Ask AI and dictation are optional; everything else works without a key. The easi
 | Ask AI | OpenAI | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
 | Ask AI | Any OpenAI-compatible endpoint | `CUSTOM_AI_API_KEY` (optional) | Ollama, LM Studio, … |
 | Dictation | Groq Whisper (default, free tier) | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
-| Dictation | OpenAI (gpt-4o-mini-transcribe, …) | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
+| Dictation | OpenAI (gpt-transcribe) | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
 | Dictation | Any OpenAI-compatible speech server, e.g. a local Whisper | `CUSTOM_STT_API_KEY` (optional) | Speaches, LocalAI, … |
 
 You can still provide keys the old way, as environment variables or in a `.env` file (copy `.env.example`). These take priority over a key saved in settings, and settings tells you when one is in use. The notch looks for a key in this order:
@@ -203,8 +203,8 @@ It stays quiet while you're looking at the terminal Claude runs in, and peeks wh
 
 **Settings → Codex & OpenCode** sets both up the same way.
 
-- **Codex** gets `dynamic-notch agent codex` as a `Stop` and `PermissionRequest` hook in `~/.codex/hooks.json` (or `$CODEX_HOME`), with a backup of the old file. The hooks run in the background (`"async": true`), so they can never approve, deny or slow down anything. Codex skips new hooks until you trust them: open `/hooks` in the CLI, or Settings → Hooks in the Codex app.
-- **OpenCode** gets a small plugin, `~/.config/opencode/plugins/dynamic-notch.js` (or under `$XDG_CONFIG_HOME`). It peeks when the main session goes idle, asks for permission or a question, or fails; sub-agent sessions and cancelled turns stay quiet. Restart OpenCode after setting it up. If you edit the file, Dynamic Notch leaves it alone from then on.
+- **Codex** gets `dynamic-notch agent codex` (started through `cmd`, so it works from PowerShell too) as a `Stop` and `PermissionRequest` hook in `~/.codex/hooks.json` (or `$CODEX_HOME`), with a backup of the old file. The hooks run in the background (`"async": true`), so they can never approve, deny or slow down anything. Codex skips new hooks until you trust them: open `/hooks` in the CLI, or Settings → Hooks in the Codex app. One-shot `codex exec` runs quit before background hooks get to run, so they don't peek.
+- **OpenCode** gets a small plugin, `~/.config/opencode/plugins/dynamic-notch.js` (or under `$XDG_CONFIG_HOME`). It peeks when the main session finishes, asks for permission or a question, or fails; sub-agent sessions and cancelled turns stay quiet. It works with OpenCode 2 and with OpenCode 1 from 1.18.29. When OpenCode runs as a background server there is no terminal to find, so the peek also shows while you look at it and a click can't jump back. Restart OpenCode after setting it up. If you edit the file, Dynamic Notch leaves it alone from then on.
 
 ## Performance
 
