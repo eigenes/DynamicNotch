@@ -36,6 +36,9 @@ const EDGES: [f32; BANDS + 1] = [40.0, 160.0, 640.0, 2_500.0, 10_000.0];
 const TICK: Duration = Duration::from_millis(16);
 /// How often the default output device is checked (headphones plugged in).
 const DEVICE_CHECK: Duration = Duration::from_secs(1);
+/// A stream that ran this long worked: an error after it is a new problem
+/// (e.g. the device's format was changed), not another failed attempt.
+const WORKED: Duration = Duration::from_secs(5);
 
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
@@ -127,10 +130,11 @@ fn run(shared: Arc<Shared>, hwnd: SendHwnd) {
     let mut an = Analyzer::new(48_000);
     let mut failures = 0u32;
     while !shared.stop.load(Ordering::Acquire) {
+        let t0 = Instant::now();
         match unsafe { stream(&shared, hwnd, &mut an) } {
             Ok(()) => failures = 0,
             Err(e) => {
-                failures += 1;
+                failures = if t0.elapsed() >= WORKED { 1 } else { failures + 1 };
                 crate::log!("loopback: {e}");
                 if failures >= 3 {
                     shared.failed.store(true, Ordering::Release);
