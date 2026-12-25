@@ -41,10 +41,13 @@ use crate::modules::{
 use crate::pacer::Pacer;
 use crate::panel::{self, Open, SetupKind};
 use crate::sys::dragdrop::{self, DropEvent};
+use crate::sys::loopback::Meter;
 use crate::tray::{self, MenuState, Tray};
 use crate::ui::{ButtonStyle, Input, Ui};
 use crate::util::{palette, Color, Rect, SendHwnd};
-use crate::window::{WM_APP_BUS, WM_APP_DRAG, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_HOTKEYS, WM_APP_TRAY};
+use crate::window::{
+    WM_APP_BUS, WM_APP_DRAG, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_HOTKEYS, WM_APP_LEVELS, WM_APP_TRAY,
+};
 use crate::{ipc, log, sys};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
@@ -170,6 +173,8 @@ pub struct App {
     res: Res,
     host: Host,
     pacer: Pacer,
+    /// Speaker loudness for the visualizer; runs only while bars show music.
+    meter: Meter,
     bus: Bus,
     rx: Receiver<Msg>,
     modules: Vec<Box<dyn Module>>,
@@ -261,6 +266,7 @@ impl App {
             res,
             host,
             pacer,
+            meter: Meter::new(shwnd),
             bus,
             rx,
             modules,
@@ -402,6 +408,14 @@ impl App {
                 self.drain_bus();
                 Some(LRESULT(0))
             }
+            WM_APP_LEVELS => {
+                match self.meter.take() {
+                    Some(l) => self.host.bars.set_levels(&l),
+                    None if self.meter.failed() => self.host.bars.set_live(false),
+                    None => {}
+                }
+                Some(LRESULT(0))
+            }
             WM_TIMER if wp.0 == TIMER_WAKE => {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), TIMER_WAKE);
@@ -452,8 +466,10 @@ impl App {
             }
             WM_APP_TRAY => {
                 let ev = (lp.0 as u32) & 0xFFFF;
+                // Left-click (or Enter/Space on the icon) opens Settings, as
+                // tray apps usually do; right-click shows the menu (window.rs).
                 if ev == NIN_SELECT || ev == NIN_KEYSELECT || ev == WM_LBUTTONUP {
-                    self.toggle();
+                    panel::open(Open::Settings(None));
                 }
                 Some(LRESULT(0))
             }
@@ -1311,6 +1327,9 @@ impl App {
             Action::Dictate => {
                 self.broadcast(SystemEvent::Command { verb: "dictate".into(), args: vec!["hotkey".into()] })
             }
+            Action::PasteLast => {
+                self.broadcast(SystemEvent::Command { verb: "dictate".into(), args: vec!["paste-last".into()] })
+            }
         }
     }
 
@@ -1320,7 +1339,9 @@ impl App {
             return;
         };
         let rest: Vec<String> = args[1..].to_vec();
-        log!("ipc: {verb} {rest:?}");
+        // an agent's message is its own text (an error can quote a key): not for the log
+        let shown = if verb == "agent" { &rest[..rest.len().min(2)] } else { &rest[..] };
+        log!("ipc: {verb} {shown:?}");
         match verb.as_str() {
             "toggle" => self.toggle(),
             "expand" | "show" | "open" => {
@@ -1337,6 +1358,11 @@ impl App {
                 self.push_peek(Peek::new(Icon::Bell, palette::BLUE, title, body).duration_ms(4500));
             }
             "claude" => self.push_peek(claude_peek(&rest)),
+            "agent" => {
+                if let Some(p) = agent_peek(&rest) {
+                    self.push_peek(p);
+                }
+            }
             "settings" | "preferences" => panel::open(Open::Settings(rest.first().and_then(|s| settings_section(s)))),
             "setup" => panel::open(Open::Setup(SetupKind::Rerun)),
             "quit" | "exit" => self.quit(),
@@ -1983,12 +2009,24 @@ impl App {
         // compositor-driven visualizer
         let show_bars = self.cfg.media.visualizer && self.mode == Mode::Idle;
         match bars {
-            Some((r, c, playing)) if show_bars && a_compact > 0.01 => {
+            // (hidden for fullscreen or by the user: the bars fade out and
+            // the last frame lands in the other arm, which stops listening)
+            Some((r, c, playing)) if show_bars && a_compact > 0.01 && self.anim.shown.value > 0.01 => {
                 let s = self.scale;
                 let pr = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+                // listen only while the bars show music that is playing
+                if playing && self.cfg.media.follow_audio {
+                    self.meter.start();
+                } else {
+                    self.meter.stop();
+                }
+                self.host.bars.set_live(self.meter.running() && !self.meter.failed());
                 self.host.bars.update(pr, c, a_compact * self.anim.shown.value, playing);
             }
-            _ => self.host.bars.hide(),
+            _ => {
+                self.meter.stop();
+                self.host.bars.hide();
+            }
         }
 
         // blur behind the notch body
@@ -2209,8 +2247,20 @@ fn draw_expanded(
         }
         x += ts + 4.0;
     }
-    // status (right)
-    let mut rx = full.right() - PAD;
+    // status (right): the Settings gear sits in the corner, indicators to its left
+    let gear = Rect::new(full.right() - PAD - ts, hy, ts, ts);
+    let gear_style = ButtonStyle {
+        fg: palette::TEXT_DIM,
+        bg: Color::white(0.0),
+        hover_bg: Color::white(0.08),
+        radius: 10.0,
+        icon_scale: 0.5,
+    };
+    if ui.icon_button(gear, Icon::Settings, gear_style) {
+        panel::open(Open::Settings(None));
+        ui.fx.collapse = true;
+    }
+    let mut rx = gear.x - 6.0;
     for ind in indicators.iter().rev() {
         if let Some((level, charging)) = ind.battery {
             let label = format!("{:.0}%", level * 100.0);
@@ -2502,6 +2552,39 @@ fn claude_peek(args: &[String]) -> Peek {
     peek.key("claude").focus(hwnd)
 }
 
+/// Banner for `dynamic-notch agent <agent> <event> <project> <message> <hwnd>`
+/// (Codex hooks and the OpenCode plugin, see claude.rs). Same symbols as the
+/// Claude Code peek; each agent has its own accent and peek key.
+fn agent_peek(args: &[String]) -> Option<Peek> {
+    let arg = |i: usize| args.get(i).map(|s| s.trim()).unwrap_or("");
+    let (name, key, accent) = match arg(0).to_ascii_lowercase().as_str() {
+        "codex" => ("Codex", "agent.codex", palette::TEAL),
+        "opencode" => ("OpenCode", "agent.opencode", palette::PURPLE),
+        _ => return None,
+    };
+    let (event, project, message) = (arg(1).to_ascii_lowercase(), arg(2), arg(3));
+    let hwnd = arg(4).parse::<isize>().unwrap_or(0);
+    let join = |a: &str, b: &str| match (a.is_empty(), b.is_empty()) {
+        (false, false) => format!("{a} · {b}"),
+        _ => format!("{a}{b}"),
+    };
+    let peek = match event.as_str() {
+        "permissionrequest" | "attention" | "notification" | "permission" => {
+            let msg = if message.is_empty() { "Waiting for your approval" } else { message };
+            Peek::new(Icon::Bell, accent, format!("{name} needs you"), join(project, msg)).duration_ms(7000)
+        }
+        "error" => {
+            let msg = if message.is_empty() { "Something went wrong" } else { message };
+            Peek::new(Icon::Info, palette::RED, format!("{name} stopped"), join(project, msg)).duration_ms(6000)
+        }
+        _ => {
+            let sub = if project.is_empty() { "Ready for your next message".to_string() } else { project.to_string() };
+            Peek::new(Icon::Sparkle, accent, format!("{name} finished"), sub).duration_ms(4500)
+        }
+    };
+    Some(peek.key(key).focus(hwnd))
+}
+
 /// Map an IPC page name onto a static module id.
 fn leak_page(p: &str) -> ModuleId {
     match p {
@@ -2572,6 +2655,7 @@ const SETTINGS_SECTIONS: &[&str] = &[
     "osd",
     "bluetooth",
     "claude",
+    "agents",
     "about",
 ];
 
@@ -2599,9 +2683,11 @@ fn setup_due(first_run: bool, seen: u32, cfg: &config::Config, has_key: impl Fn(
         return SetupDue::Nothing;
     }
     let m = &cfg.modules;
-    // A custom endpoint may need no key at all: only dictation's key counts then.
+    // A custom endpoint may need no key at all: only the other module's key counts then.
     let ai_key = cfg.ai.provider().id != "custom" && has_key(cfg.ai.key_var());
-    if (m.ai || m.voice) && !ai_key && !has_key(config::GROQ_KEY_VAR) {
+    let voice_key = (cfg.voice.provider().id != "custom" && has_key(cfg.voice.key_var()))
+        || (cfg.voice.legacy_key && has_key(config::GROQ_KEY_VAR));
+    if (m.ai || m.voice) && !ai_key && !voice_key {
         SetupDue::Open(SetupKind::Update)
     } else {
         SetupDue::MarkDone

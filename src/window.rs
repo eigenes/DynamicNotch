@@ -23,6 +23,8 @@ pub const WM_APP_DRAG: u32 = WM_APP + 5;
 /// Sent by the settings window: wParam 0 = unregister global hotkeys (while a
 /// shortcut is being recorded), 1 = register them again.
 pub const WM_APP_HOTKEYS: u32 = WM_APP + 6;
+/// Posted by the loopback meter when new visualizer levels are ready.
+pub const WM_APP_LEVELS: u32 = WM_APP + 7;
 
 pub const CLASS_NAME: PCWSTR = w!("DynamicNotch.Window");
 

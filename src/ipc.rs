@@ -26,16 +26,18 @@ pub const COPYDATA_MAGIC: usize = 0x4E4F_5443; // "NOTC"
 pub const HELP: &str = "Dynamic Notch — a MacBook-style notch for Windows
 
 USAGE:
-  dynamic-notch                      start (or bring up) the notch
+  dynamic-notch                      start the notch (if it is running: open settings)
   dynamic-notch notify <title> [body]
   dynamic-notch progress <name> <0-100|done|cancel>
   dynamic-notch timer <minutes>
   dynamic-notch ask <prompt>         ask the AI
   dynamic-notch claude [--always]    Claude Code hook (reads the hook JSON on stdin)
+  dynamic-notch agent <codex|opencode> [event] [message]
+                                     Codex hook / OpenCode plugin (see Settings > Codex & OpenCode)
   dynamic-notch settings [section]   open settings (general, appearance, layout, hotkeys,
                                      modules, ai, dictation, media, timer, clipboard,
                                      downloads, battery, locks, shelf, ports, osd,
-                                     bluetooth, claude, about)
+                                     bluetooth, claude, agents, about)
   dynamic-notch setup                run the setup wizard again
   dynamic-notch update               check for a new release now
   dynamic-notch toggle | expand | collapse | ai | reload | quit

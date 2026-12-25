@@ -1,7 +1,7 @@
 //! The setup wizard: a few steps in a centred column, with Back / Next and
 //! a way out at every step.
 
-use crate::config::{self, PROVIDERS};
+use crate::config::PROVIDERS;
 use crate::gfx::TextStyle;
 use crate::setup::claude_hook::HookStatus;
 use crate::sys::{dotenv, state};
@@ -120,7 +120,7 @@ impl Wizard {
                     cx,
                     &mut l,
                     "Dictation",
-                    "Hold Ctrl+Alt+D and speak: the text is typed into the app you're in. It uses Groq's Whisper API, which has a free tier.",
+                    "Hold Ctrl+Alt+D and speak: the text is typed into the app you're in. It uses Groq's Whisper API by default, which has a free tier; OpenAI or your own speech server work too.",
                 );
                 sections::dictation(cx, sh, &mut self.scratch, &mut l, false);
             }
@@ -262,7 +262,7 @@ impl Wizard {
         l.y += cx.para(intro, l.x, l.y, l.w, TextStyle::new(14.0, palette::TEXT_DIM)) + 20.0;
         let tips: &[(char, &str)] = &[
             (glyph::HOME, "Hover the notch or press Ctrl+Alt+N to open it."),
-            (glyph::SETTINGS, "Right-click it, or use the tray icon, for Settings."),
+            (glyph::SETTINGS, "The gear in the open notch, or the tray icon, opens Settings."),
             (glyph::KEY, "API keys are optional: everything else works without one."),
         ];
         for (g, t) in tips {
@@ -282,7 +282,8 @@ impl Wizard {
         let ai = &sh.cfg.ai;
         let prov = PROVIDERS.iter().find(|p| p.id == ai.provider).map(|p| p.name).unwrap_or("Gemini");
         let ai_key = dotenv::get(ai.key_var()).is_some() || ai.provider == "custom";
-        let groq = dotenv::get(config::GROQ_KEY_VAR).is_some();
+        let voice_ready = sh.cfg.voice.missing().is_none();
+        let voice_name = sh.cfg.voice.provider().name;
         let mut items: Vec<(bool, String)> = vec![
             (
                 ai_key,
@@ -293,11 +294,11 @@ impl Wizard {
                 },
             ),
             (
-                groq,
-                if groq {
-                    "Dictation with Groq".into()
+                voice_ready,
+                if voice_ready {
+                    format!("Dictation with {voice_name}")
                 } else {
-                    "Dictation: no key yet (Settings → Dictation)".into()
+                    "Dictation: not set up yet (Settings → Dictation)".into()
                 },
             ),
         ];

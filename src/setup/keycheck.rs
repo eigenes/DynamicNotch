@@ -19,8 +19,30 @@ use crate::sys::http;
 use crate::util::truncate_chars;
 
 /// What a key is for: an Ask AI provider id from [`crate::config::PROVIDERS`]
-/// ("gemini", "openrouter", "anthropic", "openai", "custom") or "groq".
+/// ("gemini", "openrouter", "anthropic", "openai", "custom") or a dictation
+/// service from [`crate::config::STT_PROVIDERS`] ("groq", "stt-openai",
+/// "stt-custom").
 pub type Service<'a> = &'a str;
+
+/// A self-hosted server, which may need no key at all.
+pub fn key_optional(service: Service) -> bool {
+    matches!(service, "custom" | "stt-custom")
+}
+
+/// Whether the service is used for speech to text (its model list keeps
+/// transcription models, not chat models).
+fn is_stt(service: Service) -> bool {
+    config::stt_by_service(service).is_some()
+}
+
+/// The vendor whose keys a service takes ("stt-openai" takes OpenAI keys).
+fn vendor_of(service: Service) -> Service {
+    match service {
+        "stt-openai" => "openai",
+        "stt-custom" => "custom",
+        s => s,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Check {
@@ -48,7 +70,7 @@ fn service_name(service: Service) -> &'static str {
         "gemini" => "Gemini",
         "openrouter" => "OpenRouter",
         "anthropic" => "Anthropic",
-        "openai" => "OpenAI",
+        "openai" | "stt-openai" => "OpenAI",
         _ => "this provider's",
     }
 }
@@ -73,6 +95,7 @@ fn key_vendor(key: &str) -> Option<&'static str> {
 /// Cheap format check, before any network traffic: `Some(hint)` when the
 /// key clearly cannot be right (wrong prefix, whitespace inside, too short).
 pub fn format_problem(service: Service, key: &str) -> Option<String> {
+    let service = vendor_of(service);
     let key = key.trim();
     if key.is_empty() {
         return (service != "custom").then(|| "Paste your API key first.".to_string());
@@ -134,7 +157,7 @@ fn article_name(service: Service) -> String {
 /// (the chat completions URL; the check derives `/models` from it).
 pub fn check(service: Service, endpoint: &str, key: &str, cancel: &AtomicBool) -> Check {
     let key = key.trim();
-    if key.is_empty() && service != "custom" {
+    if key.is_empty() && !key_optional(service) {
         return Check::Invalid("No key entered.".into());
     }
     let (url, headers) = match request_for(service, endpoint, key) {
@@ -182,7 +205,7 @@ fn request_for(service: Service, endpoint: &str, key: &str) -> Result<(String, H
             bearer(&mut headers);
             "https://api.groq.com/openai/v1/models".to_string()
         }
-        "openai" => {
+        "openai" | "stt-openai" => {
             bearer(&mut headers);
             "https://api.openai.com/v1/models".to_string()
         }
@@ -195,7 +218,7 @@ fn request_for(service: Service, endpoint: &str, key: &str) -> Result<(String, H
             headers.push(("anthropic-version", ANTHROPIC_VERSION.to_string()));
             "https://api.anthropic.com/v1/models?limit=100".to_string()
         }
-        "custom" => {
+        "custom" | "stt-custom" => {
             let url = models_url(endpoint).ok_or_else(|| "Enter the endpoint URL first.".to_string())?;
             if http::parse_url(&url).is_none() {
                 return Err("Not a valid http:// or https:// URL.".into());
@@ -238,7 +261,7 @@ fn interpret(service: Service, status: u16, body: &[u8], key: &str) -> Check {
             }
             match json {
                 Some(v) => Check::Valid { models: parse_models(service, &v), note: None },
-                None if service == "custom" => Check::Valid {
+                None if key_optional(service) => Check::Valid {
                     models: Vec::new(),
                     note: Some("The server answered but did not list its models.".into()),
                 },
@@ -257,14 +280,16 @@ fn interpret(service: Service, status: u16, body: &[u8], key: &str) -> Check {
             Check::Invalid(or("The key was rejected."))
         }
         400 if money => Check::Limited(or("No credit or quota left on this account.")),
-        400 if service == "custom" => Check::Network(format!("The server rejected the request ({}).", or("HTTP 400"))),
+        400 if key_optional(service) => {
+            Check::Network(format!("The server rejected the request ({}).", or("HTTP 400")))
+        }
         400 => Check::Invalid(or("The key was rejected (HTTP 400).")),
-        404 if service == "custom" => {
+        404 if key_optional(service) => {
             Check::Network("This server has no /models endpoint (HTTP 404). Check the endpoint URL.".into())
         }
         500..=599 => Check::Network(format!(
             "{} had a problem (HTTP {status}). Try again in a moment.",
-            if service == "custom" { "The server" } else { service_name(service) }
+            if key_optional(service) { "The server" } else { service_name(service) }
         )),
         _ => Check::Network(format!("Unexpected answer (HTTP {status}).")),
     }
@@ -285,7 +310,7 @@ fn provider_message(v: &Value) -> Option<String> {
 
 /// Remove anything that could be (part of) the key from a provider message,
 /// e.g. OpenAI's "Incorrect API key provided: sk-proj-****abcd".
-fn scrub(msg: &str, key: &str) -> String {
+pub(crate) fn scrub(msg: &str, key: &str) -> String {
     let mut s = msg.to_string();
     if key.len() >= 4 {
         s = s.replace(key, "");
@@ -329,13 +354,17 @@ fn parse_models(service: Service, v: &Value) -> Vec<String> {
         if id.is_empty() || ids.iter().any(|x| x == id) {
             continue;
         }
-        let keep = if service == "groq" { is_transcription_model(id) } else { is_chat_model(id) };
-        if keep {
+        let keep = if is_stt(service) { is_transcription_model(id) } else { is_chat_model(id) };
+        // a self-hosted speech server may name its models anything
+        if keep || service == "stt-custom" {
             ids.push(id.to_string());
         }
     }
-    let (default, presets): (&str, &[&str]) = if service == "groq" {
-        ("whisper-large-v3-turbo", &["whisper-large-v3-turbo", "whisper-large-v3"])
+    if service == "stt-custom" && ids.iter().any(|id| is_transcription_model(id)) {
+        ids.retain(|id| is_transcription_model(id));
+    }
+    let (default, presets): (&str, &[&str]) = if let Some(p) = config::stt_by_service(service) {
+        (p.default_model, p.models)
     } else if service == "custom" {
         ("", &[])
     } else {
@@ -358,7 +387,7 @@ fn parse_models(service: Service, v: &Value) -> Vec<String> {
     front.sort_by_key(|id| rank_preset(id));
     // Anthropic lists newest first and a custom server knows best; for the
     // others newer versions sort higher, dated snapshots after the aliases.
-    if !matches!(service, "anthropic" | "custom") {
+    if !matches!(service, "anthropic" | "custom" | "stt-custom") {
         rest.sort_by(|a, b| (is_dated(a), Reverse(a.as_str())).cmp(&(is_dated(b), Reverse(b.as_str()))));
     }
     front.extend(rest);
@@ -368,7 +397,11 @@ fn parse_models(service: Service, v: &Value) -> Vec<String> {
 
 fn is_transcription_model(id: &str) -> bool {
     let l = id.to_ascii_lowercase();
-    l.contains("whisper") || l.contains("transcrib")
+    // "live" / "realtime" models only take streamed audio
+    if l.contains("-live") || l.contains("realtime") {
+        return false;
+    }
+    l.contains("whisper") || l.contains("transcrib") || l.contains("parakeet") || l.contains("canary")
 }
 
 fn is_chat_model(id: &str) -> bool {
@@ -538,6 +571,30 @@ mod tests {
             panic!()
         };
         assert_eq!(models, ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]);
+    }
+
+    #[test]
+    fn speech_services() {
+        assert!(key_optional("stt-custom") && !key_optional("stt-openai"));
+        assert_eq!(format_problem("stt-openai", "sk-proj-abcdefghijklmnopqrstuvwxyz"), None);
+        assert!(format_problem("stt-openai", "gsk_abcdefghijklmnopqrstuvwxyz").unwrap().contains("OpenAI key"));
+        assert_eq!(format_problem("stt-custom", ""), None);
+        let (url, _) = request_for("stt-openai", "", "sk-x").unwrap();
+        assert_eq!(url, "https://api.openai.com/v1/models");
+        let (url, h) = request_for("stt-custom", "http://localhost:8000/v1", "").unwrap();
+        assert_eq!(url, "http://localhost:8000/v1/models");
+        assert!(!h.iter().any(|(k, _)| *k == "Authorization"));
+        // OpenAI: transcription models only, the preset default first
+        let body = r#"{"data":[{"id":"gpt-5-mini"},{"id":"whisper-1"},{"id":"gpt-live-transcribe"},{"id":"gpt-transcribe"},{"id":"tts-1"}]}"#;
+        let Check::Valid { models, .. } = interpret("stt-openai", 200, body.as_bytes(), "sk-x") else { panic!() };
+        assert_eq!(models, ["gpt-transcribe", "whisper-1"]);
+        // a local server: speech models when it names them, else everything
+        let body = r#"{"data":[{"id":"Systran/faster-whisper-small"},{"id":"llama3"}]}"#;
+        let Check::Valid { models, .. } = interpret("stt-custom", 200, body.as_bytes(), "") else { panic!() };
+        assert_eq!(models, ["Systran/faster-whisper-small"]);
+        let body = r#"{"data":[{"id":"my-asr"}]}"#;
+        let Check::Valid { models, .. } = interpret("stt-custom", 200, body.as_bytes(), "") else { panic!() };
+        assert_eq!(models, ["my-asr"]);
     }
 
     #[test]

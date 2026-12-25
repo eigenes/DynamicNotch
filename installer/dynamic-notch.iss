@@ -116,6 +116,7 @@ begin
   CredDeleteW('DynamicNotch/OPENAI_API_KEY', CRED_TYPE_GENERIC, 0);
   CredDeleteW('DynamicNotch/CUSTOM_AI_API_KEY', CRED_TYPE_GENERIC, 0);
   CredDeleteW('DynamicNotch/GROQ_API_KEY', CRED_TYPE_GENERIC, 0);
+  CredDeleteW('DynamicNotch/CUSTOM_STT_API_KEY', CRED_TYPE_GENERIC, 0);
 end;
 
 function WasRunning: Boolean;

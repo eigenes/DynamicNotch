@@ -5,6 +5,7 @@ pub mod clip;
 pub mod dotenv;
 pub mod dragdrop;
 pub mod http;
+pub mod loopback;
 pub mod secrets;
 pub mod state;
 pub mod stt;

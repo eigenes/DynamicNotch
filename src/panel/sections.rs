@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use crate::config::{self, Hotkeys, Modules, PROVIDERS};
+use crate::config::{self, Hotkeys, Modules, PROVIDERS, STT_PROVIDERS};
 use crate::gfx::TextStyle;
+use crate::setup::agent_hooks::AgentStatus;
 use crate::setup::claude_hook::{self, HookStatus};
-use crate::setup::keycheck::Check;
+use crate::setup::keycheck::{self, Check};
 use crate::sys::{self, state};
 use crate::util::{palette, Color, Rect};
 
@@ -336,7 +337,7 @@ pub fn key_box(
             let m = format!("{msg}. It takes priority over a key saved here.");
             y += status_line(cx, inner.x, y, inner.w - 120.0, glyph::INFO, palette::TEAL, &m)
         }
-        None if service == "custom" => {
+        None if keycheck::key_optional(service) => {
             y += status_line(
                 cx,
                 inner.x,
@@ -382,7 +383,7 @@ pub fn key_box(
         kb.show = !kb.show;
     }
     let label = if sh.key(var).input.trim().is_empty() && src.is_some() { "Test key" } else { "Test & save" };
-    let can_test = !busy && (src.is_some() || !sh.key(var).input.trim().is_empty() || service == "custom");
+    let can_test = !busy && (src.is_some() || !sh.key(var).input.trim().is_empty() || keycheck::key_optional(service));
     let enter =
         ev == FieldEvent::Commit && !sh.key(var).input.trim().is_empty() && cx.input.keys.iter().any(|k| k.vk == 0x0D);
     if (cx.button(&format!("{var}.test"), br, label, Btn::Primary, can_test) || enter) && !busy {
@@ -531,6 +532,7 @@ pub const SECTIONS: &[Section] = &[
     Section { id: "osd", title: "Volume & Brightness", glyph: glyph::VOLUME },
     Section { id: "bluetooth", title: "Bluetooth", glyph: glyph::BLUETOOTH },
     Section { id: "claude", title: "Claude Code", glyph: glyph::CODE },
+    Section { id: "agents", title: "Codex & OpenCode", glyph: glyph::CODE },
     Section { id: "about", title: "About", glyph: glyph::HELP },
 ];
 
@@ -561,6 +563,7 @@ pub fn draw(id: &str, cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut L
         "osd" => osd(cx, sh, l),
         "bluetooth" => bluetooth(cx, sh, l),
         "claude" => claude(cx, sh, l, true),
+        "agents" => agents(cx, sh, l),
         _ => about(cx, sh, sc, l),
     }
 }
@@ -1022,10 +1025,11 @@ pub fn hotkeys(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay, with_heading: bool) {
     if with_heading {
         heading(cx, l, "Shortcuts", "Click a shortcut, then press the new keys. Backspace turns it off.");
     }
-    let rows: [(&str, &str, &str); 6] = [
+    let rows: [(&str, &str, &str); 7] = [
         ("toggle", "Open or close the notch", ""),
         ("ai", "Ask AI", ""),
-        ("dictate", "Dictate", "Tap to start and stop, or hold to talk."),
+        ("dictate", "Dictate", "Tap to start and stop, or hold to talk. Esc cancels."),
+        ("paste_last", "Paste last dictation", "Types your last dictation again."),
         ("timer", "Timer", ""),
         ("clipboard", "Clipboard history", ""),
         ("play_pause", "Play / pause", ""),
@@ -1036,6 +1040,7 @@ pub fn hotkeys(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay, with_heading: bool) {
             "toggle" => h.toggle.clone(),
             "ai" => h.ai.clone(),
             "dictate" => h.dictate.clone(),
+            "paste_last" => h.paste_last.clone(),
             "timer" => h.timer.clone(),
             "clipboard" => h.clipboard.clone(),
             _ => h.play_pause.clone(),
@@ -1052,6 +1057,7 @@ pub fn hotkeys(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay, with_heading: bool) {
                 "toggle" => hk.toggle = v.clone(),
                 "ai" => hk.ai = v.clone(),
                 "dictate" => hk.dictate = v.clone(),
+                "paste_last" => hk.paste_last = v.clone(),
                 "timer" => hk.timer = v.clone(),
                 "clipboard" => hk.clipboard = v.clone(),
                 _ => hk.play_pause = v.clone(),
@@ -1188,7 +1194,7 @@ pub fn dictation(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay, f
             cx,
             l,
             "Dictation",
-            "Hold Ctrl+Alt+D (or your shortcut) and speak; the text is typed into the app you were using. Speech to text runs on Groq's Whisper API.",
+            "Hold Ctrl+Alt+D (or your shortcut) and speak; the text is typed into the app you were using. Speech to text runs on Groq's Whisper API by default; OpenAI or your own server work too.",
         );
         let mut on = sh.cfg.modules.voice;
         if toggle_row(cx, l, "vo.on", "Dictation", "Turn the module on or off.", &mut on) {
@@ -1196,10 +1202,36 @@ pub fn dictation(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay, f
             sh.set("modules", "voice", &on);
         }
     }
-    let endpoint = sh.cfg.voice.endpoint.clone();
-    key_box(cx, sh, l, config::GROQ_KEY_VAR, "groq", &endpoint, "https://console.groq.com/keys");
-    if full {
-        sh.ensure_models("groq", config::GROQ_KEY_VAR, endpoint.clone());
+    let names: Vec<String> = STT_PROVIDERS.iter().map(|p| p.name.to_string()).collect();
+    let mut sel = STT_PROVIDERS.iter().position(|p| p.id == sh.cfg.voice.provider().id).unwrap_or(0);
+    let c = row(cx, l, "Provider", STT_PROVIDERS[sel].blurb, 220.0);
+    if cx.dropdown("vo.provider", c, &names, &mut sel, "Groq") {
+        let p = &STT_PROVIDERS[sel];
+        sh.cfg.voice.switch_provider(p.id);
+        let v = sh.cfg.voice.clone();
+        sh.set("voice", "provider", &v.provider);
+        sh.set("voice", "endpoint", &v.endpoint);
+        sh.set("voice", "model", &v.model);
+        sh.set("voice", "cleanup_model", &v.cleanup_model);
+    }
+    let prov = sh.cfg.voice.provider();
+    let custom = prov.id == "custom";
+    if custom {
+        let c = row(cx, l, "Server", "OpenAI-compatible API base URL (it serves /audio/transcriptions).", 360.0);
+        let cur = sh.cfg.voice.endpoint.clone();
+        let o = FieldOpts { placeholder: "http://localhost:8000/v1", mono: true, ..Default::default() };
+        if let Some(v) = text_setting(cx, &mut sc.drafts, "vo.endpoint", c, &cur, o) {
+            sh.cfg.voice.endpoint = v.trim().to_string();
+            sh.set("voice", "endpoint", v.trim());
+        }
+    }
+    let endpoint = sh.cfg.voice.endpoint().to_string();
+    key_box(cx, sh, l, prov.key_var, prov.service, &endpoint, prov.key_url);
+    if full || custom {
+        sh.ensure_models(prov.service, prov.key_var, endpoint.clone());
+    }
+    if custom {
+        speech_models(cx, sh, sc, l);
     }
     let mut sel = LANGS.iter().position(|(c, _)| *c == sh.cfg.voice.language).unwrap_or(0);
     let items: Vec<String> = LANGS.iter().map(|(_, n)| n.to_string()).collect();
@@ -1259,32 +1291,69 @@ pub fn dictation(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay, f
         } else {
             sh.cfg.voice.max_seconds = s as u32;
         }
-        let groq = sh.models.get("groq").cloned();
-        let speech = model_choices(
-            groq.unwrap_or_default(),
-            &["whisper-large-v3-turbo", "whisper-large-v3"],
-            &sh.cfg.voice.model,
-        );
-        let mut sel = speech.iter().position(|m| *m == sh.cfg.voice.model).unwrap_or(usize::MAX);
-        let c = row(cx, l, "Speech model", "Turbo is faster; the full model is a little more accurate.", 260.0);
-        if cx.dropdown("vo.model", c, &speech, &mut sel, "Choose a model") {
-            if let Some(m) = speech.get(sel) {
-                sh.cfg.voice.model = m.clone();
-                sh.set("voice", "model", m);
-            }
+        if !custom {
+            speech_models(cx, sh, sc, l);
         }
-        let cleanup = model_choices(
-            Vec::new(),
-            &["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
-            &sh.cfg.voice.cleanup_model,
-        );
-        let mut sel = cleanup.iter().position(|m| *m == sh.cfg.voice.cleanup_model).unwrap_or(usize::MAX);
-        let c = row(cx, l, "Clean-up model", "Used for the clean-up pass after transcription.", 260.0);
-        if cx.dropdown("vo.cmodel", c, &cleanup, &mut sel, "Choose a model") {
-            if let Some(m) = cleanup.get(sel) {
-                sh.cfg.voice.cleanup_model = m.clone();
-                sh.set("voice", "cleanup_model", m);
+    }
+}
+
+/// Speech and clean-up model pickers for the selected dictation provider.
+/// A custom server gets text fields: its model names are its own.
+fn speech_models(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay) {
+    let prov = sh.cfg.voice.provider();
+    if prov.id == "custom" {
+        let live = sh.models.get(prov.service).cloned().unwrap_or_default();
+        if live.is_empty() {
+            let c = row(cx, l, "Speech model", "The model id your server expects.", 300.0);
+            let cur = sh.cfg.voice.model.clone();
+            let o = FieldOpts { placeholder: "Systran/faster-whisper-large-v3", mono: true, ..Default::default() };
+            if let Some(v) = text_setting(cx, &mut sc.drafts, "vo.cmodel_id", c, &cur, o) {
+                sh.cfg.voice.model = v.trim().to_string();
+                sh.set("voice", "model", v.trim());
             }
+        } else {
+            model_dropdown(cx, sh, l, live, "Every speech model the server lists.");
+        }
+        let c = row(cx, l, "Clean-up model", "A chat model on the same server; leave empty to skip clean-up.", 300.0);
+        let cur = sh.cfg.voice.cleanup_model.clone();
+        let o = FieldOpts { placeholder: "llama3.2", mono: true, ..Default::default() };
+        if let Some(v) = text_setting(cx, &mut sc.drafts, "vo.ccleanup_id", c, &cur, o) {
+            sh.cfg.voice.cleanup_model = v.trim().to_string();
+            sh.set("voice", "cleanup_model", v.trim());
+        }
+        return;
+    }
+    let live = sh.models.get(prov.service).cloned().unwrap_or_default();
+    let speech = model_choices(live, prov.models, &sh.cfg.voice.model);
+    let desc = match prov.id {
+        "groq" => "Turbo is faster; the full model is a little more accurate.",
+        _ => "The model that turns speech into text.",
+    };
+    model_dropdown(cx, sh, l, speech, desc);
+    // OpenAI: the chat models the Ask AI key check found, if any
+    let chat = if prov.id == "openai" { sh.models.get("openai").cloned().unwrap_or_default() } else { Vec::new() };
+    let cleanup = model_choices(chat, prov.cleanup_models, &sh.cfg.voice.cleanup_model);
+    let mut sel = cleanup.iter().position(|m| *m == sh.cfg.voice.cleanup_model).unwrap_or(usize::MAX);
+    let c = row(cx, l, "Clean-up model", "Used for the clean-up pass after transcription.", 260.0);
+    if cx.dropdown("vo.cmodel", c, &cleanup, &mut sel, "Choose a model") {
+        if let Some(m) = cleanup.get(sel) {
+            sh.cfg.voice.cleanup_model = m.clone();
+            sh.set("voice", "cleanup_model", m);
+        }
+    }
+}
+
+fn model_dropdown(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay, mut models: Vec<String>, desc: &str) {
+    let cur = sh.cfg.voice.model.clone();
+    if !cur.is_empty() && !models.contains(&cur) {
+        models.insert(0, cur.clone());
+    }
+    let mut sel = models.iter().position(|m| *m == cur).unwrap_or(usize::MAX);
+    let c = row(cx, l, "Speech model", desc, 260.0);
+    if cx.dropdown("vo.model", c, &models, &mut sel, "Choose a model") {
+        if let Some(m) = models.get(sel) {
+            sh.cfg.voice.model = m.clone();
+            sh.set("voice", "model", m);
         }
     }
 }
@@ -1321,6 +1390,17 @@ fn media(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay) {
         &mut m.visualizer,
     ) {
         sh.set("media", "visualizer", &sh.cfg.media.visualizer);
+    }
+    let m = &mut sh.cfg.media;
+    if toggle_row(
+        cx,
+        l,
+        "me.live",
+        "Follow the music",
+        "The bars move with what you hear. Listens to the speakers only while music plays, never the microphone.",
+        &mut m.follow_audio,
+    ) {
+        sh.set("media", "follow_audio", &sh.cfg.media.follow_audio);
     }
     let m = &mut sh.cfg.media;
     if toggle_row(cx, l, "me.peek", "Peek on track change", "", &mut m.peek_on_track_change) {
@@ -1648,6 +1728,86 @@ pub fn claude(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay, with_heading: bool) {
             }
             l.y += 30.0;
         }
+    }
+}
+
+fn agents(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay) {
+    heading(
+        cx,
+        l,
+        "Codex & OpenCode",
+        "A peek when Codex or OpenCode finishes or needs you, like the Claude Code one. Click it to jump back to the terminal. Codex gets two hooks in ~/.codex/hooks.json (a backup is written first); OpenCode gets a small plugin file. Nothing else is changed.",
+    );
+    for i in 0..sh.agents.len() {
+        let (agent, status) = sh.agents[i].clone();
+        let (g, c, msg) = match &status {
+            AgentStatus::Installed => (glyph::CHECK, palette::GREEN, format!("{} is set up.", agent.name())),
+            AgentStatus::NeedsUpdate => (
+                glyph::WARNING,
+                palette::ORANGE,
+                format!("{}: incomplete or for an older copy. Update it.", agent.name()),
+            ),
+            AgentStatus::NotInstalled => (glyph::INFO, palette::TEXT_DIM, format!("{}: not set up yet.", agent.name())),
+            AgentStatus::NotFound => {
+                (glyph::INFO, palette::TEXT_DIM, format!("{} doesn't seem to be installed.", agent.name()))
+            }
+            AgentStatus::Modified => (
+                glyph::WARNING,
+                palette::ORANGE,
+                format!("{}: the plugin file was edited by hand, so it is left alone.", agent.name()),
+            ),
+            AgentStatus::Error(e) => (glyph::ERROR, palette::RED, format!("{}: {e}", agent.name())),
+        };
+        let r = l.take(64.0);
+        cx.p.fill_rounded(r, 10.0, Color::white(0.045));
+        status_line(cx, r.x + 18.0, r.cy() - 10.0, r.w - 300.0, g, c, &msg);
+        let b1 = Rect::new(r.right() - 16.0 - 130.0, r.cy() - 16.0, 130.0, 32.0);
+        let id = agent.id();
+        let mut changed = false;
+        match status {
+            AgentStatus::Installed | AgentStatus::Modified => {
+                if cx.button(&format!("ag.{id}.remove"), b1, "Remove", Btn::Danger, status == AgentStatus::Installed) {
+                    sh.agent_note = Some(match agent.uninstall() {
+                        Ok(()) => (agent, true, "Removed.".into()),
+                        Err(e) => (agent, false, e),
+                    });
+                    changed = true;
+                }
+            }
+            _ => {
+                let label = if status == AgentStatus::NeedsUpdate { "Update" } else { "Set up" };
+                let can = matches!(status, AgentStatus::NotInstalled | AgentStatus::NeedsUpdate);
+                if cx.button(&format!("ag.{id}.install"), b1, label, Btn::Primary, can) {
+                    sh.agent_note = Some(match agent.install() {
+                        Ok(n) => (agent, true, n),
+                        Err(e) => (agent, false, e),
+                    });
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            sh.agents[i].1 = agent.status();
+        }
+        if let Some((_, ok, n)) = sh.agent_note.clone().filter(|n| n.0 == agent) {
+            l.y += status_line(
+                cx,
+                l.x + 18.0,
+                l.y,
+                l.w - 36.0,
+                if ok { glyph::CHECK } else { glyph::ERROR },
+                if ok { palette::GREEN } else { palette::RED },
+                &n,
+            );
+        }
+        if let Some(p) = agent.file().filter(|p| p.exists()) {
+            let label = format!("Open {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            if cx.link(&format!("ag.{id}.open"), l.x + 2.0, l.y + 4.0, &label) {
+                sys::shell_open(&p.to_string_lossy());
+            }
+            l.y += 30.0;
+        }
+        l.y += 8.0;
     }
 }
 

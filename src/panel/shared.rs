@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 
 use crate::config::{self, Config, LoadResult};
 use crate::gfx::ImageData;
+use crate::setup::agent_hooks::{Agent, AgentStatus};
 use crate::setup::claude_hook::{self, HookStatus};
 use crate::setup::keycheck::{self, Check};
 use crate::sys::dotenv::{self, KeySource};
@@ -72,6 +73,9 @@ pub struct KeyBox {
     job: Option<Job<Check>>,
     /// The key the running check is for (saved when it passes).
     testing: Option<String>,
+    /// What the running check is for: one key (OPENAI_API_KEY) serves both
+    /// Ask AI and dictation, whose model lists must not mix.
+    service: Option<&'static str>,
     pub result: Option<Check>,
     /// Short status after an action ("Saved", "Removed").
     pub note: Option<String>,
@@ -166,8 +170,12 @@ impl Mic {
                 wake();
                 return;
             }
-            let Some(key) = dotenv::get(config::GROQ_KEY_VAR) else {
-                set(MicState::Done("The microphone works. Add a Groq key to try transcription too.".into()));
+            let (None, Some(key)) = (cfg.missing(), cfg.key()) else {
+                let msg = match cfg.provider().id {
+                    "custom" => "The microphone works. Set up the speech server to try transcription too.".into(),
+                    _ => format!("The microphone works. Add a {} key to try transcription too.", cfg.provider().name),
+                };
+                set(MicState::Done(msg));
                 wake();
                 return;
             };
@@ -209,6 +217,9 @@ pub struct Shared {
     pub mic: Mic,
     pub hook: HookStatus,
     pub hook_note: Option<(bool, String)>,
+    /// Codex / OpenCode setup, in `Agent::ALL` order.
+    pub agents: Vec<(Agent, AgentStatus)>,
+    pub agent_note: Option<(Agent, bool, String)>,
     pub monitors: usize,
     /// Artwork of what is playing now (for the wizard's notch illustration).
     pub cover: Option<ImageData>,
@@ -229,6 +240,8 @@ impl Shared {
             mic: Mic::new(),
             hook: claude_hook::status(),
             hook_note: None,
+            agents: agent_statuses(),
+            agent_note: None,
             monitors: monitor_count(),
             cover: None,
             cover_job: None,
@@ -250,6 +263,7 @@ impl Shared {
         }
         self.monitors = monitor_count();
         self.hook = claude_hook::status();
+        self.agents = agent_statuses();
     }
 
     /// Persist one value (the caller already updated `self.cfg`).
@@ -287,7 +301,7 @@ impl Shared {
             return;
         }
         let key = dotenv::get(var).unwrap_or_default();
-        if key.is_empty() && (service != "custom" || endpoint.trim().is_empty()) {
+        if key.is_empty() && (!keycheck::key_optional(service) || endpoint.trim().is_empty()) {
             return;
         }
         self.models_tried.push(tried);
@@ -327,13 +341,13 @@ impl Shared {
                         Err(e) => kb.note = Some(format!("Could not save the key: {e}")),
                     }
                     if let Check::Valid { models, .. } = &res {
-                        if let Some(svc) = service_for(var) {
+                        if let Some(svc) = kb.service.or_else(|| service_for(var)) {
                             found.push((svc.to_string(), models.clone()));
                         }
                     }
                 }
                 Check::Valid { models, .. } => {
-                    if let Some(svc) = service_for(var) {
+                    if let Some(svc) = kb.service.or_else(|| service_for(var)) {
                         found.push((svc.to_string(), models.clone()));
                     }
                 }
@@ -361,7 +375,7 @@ impl Shared {
         let key = if typed.is_empty() { dotenv::get(var).unwrap_or_default() } else { typed.clone() };
         kb.note = None;
         kb.unsaved = None;
-        if key.is_empty() && service != "custom" {
+        if key.is_empty() && !keycheck::key_optional(service) {
             kb.result = Some(Check::Invalid("Paste a key first.".into()));
             return;
         }
@@ -371,6 +385,7 @@ impl Shared {
         }
         kb.result = None;
         kb.testing = Some(typed);
+        kb.service = Some(service);
         kb.job = Some(Job::spawn(hwnd, move |cancel| keycheck::check(service, &endpoint, &key, cancel)));
     }
 
@@ -416,8 +431,8 @@ pub fn key_source(var: &str) -> Option<(String, bool)> {
 }
 
 fn service_for(var: &str) -> Option<&'static str> {
-    if var == config::GROQ_KEY_VAR {
-        return Some("groq");
+    if var == config::GROQ_KEY_VAR || var == config::CUSTOM_STT_KEY_VAR {
+        return config::STT_PROVIDERS.iter().find(|p| p.key_var == var).map(|p| p.service);
     }
     config::PROVIDERS.iter().find(|p| p.key_var == var).map(|p| p.id)
 }
@@ -425,4 +440,8 @@ fn service_for(var: &str) -> Option<&'static str> {
 fn monitor_count() -> usize {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
     unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1) as usize
+}
+
+pub fn agent_statuses() -> Vec<(Agent, AgentStatus)> {
+    Agent::ALL.into_iter().map(|a| (a, a.status())).collect()
 }

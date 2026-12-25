@@ -8,8 +8,10 @@
 //!   ├── content   – 2-buffer composition swap chain rendered with Direct2D
 //!                   (fixed, small memory footprint; drawing surfaces pool
 //!                   large atlas tiles and cost ~60 MB more on iGPUs).
-//!   └── bars      – audio visualizer, animated entirely by the compositor
-//!                   (zero CPU on our side while music plays).
+//!   └── bars      – audio visualizer. Bar heights are expressions over a
+//!                   property set, so following the music costs four
+//!                   `InsertScalar` calls per level update (sys::loopback);
+//!                   without loopback the compositor plays a canned loop.
 //!
 
 use std::mem::ManuallyDrop;
@@ -241,6 +243,10 @@ pub struct Bars {
     shape: ShapeVisual,
     geoms: Vec<CompositionRoundedRectangleGeometry>,
     brush: CompositionColorBrush,
+    /// `L0`..`L3`: live band levels 0..1 the bar expressions read.
+    props: CompositionPropertySet,
+    /// Follow `props` instead of the canned loop.
+    live: bool,
     playing: bool,
     dims: (f32, f32),
     color: Color,
@@ -262,12 +268,18 @@ impl Bars {
         }
         root.Children()?.InsertAtTop(&shape)?;
         root.SetIsVisible(false)?;
+        let props = c.CreatePropertySet()?;
+        for i in 0..BAR_COUNT {
+            props.InsertScalar(&HSTRING::from(format!("L{i}")), 0.0)?;
+        }
         Ok(Self {
             compositor: c.clone(),
             root,
             shape,
             geoms,
             brush,
+            props,
+            live: false,
             playing: false,
             dims: (0.0, 0.0),
             color: Color::white(1.0),
@@ -309,6 +321,24 @@ impl Bars {
         }
     }
 
+    /// Switch between following live levels and the canned loop.
+    pub fn set_live(&mut self, live: bool) {
+        if live != self.live {
+            self.live = live;
+            if !live {
+                self.set_levels(&[0.0; BAR_COUNT]);
+            }
+            let _ = self.rebuild();
+        }
+    }
+
+    /// Latest band levels (0..1), bass first.
+    pub fn set_levels(&self, levels: &[f32; BAR_COUNT]) {
+        for (i, v) in levels.iter().enumerate() {
+            let _ = self.props.InsertScalar(&HSTRING::from(format!("L{i}")), v.clamp(0.0, 1.0));
+        }
+    }
+
     fn rebuild(&self) -> Result<()> {
         let (w, h) = self.dims;
         let n = BAR_COUNT as f32;
@@ -330,6 +360,21 @@ impl Bars {
             g.SetCornerRadius(v2(bw * 0.5, bw * 0.5))?;
             let _ = g.StopAnimation(&size_name);
             let _ = g.StopAnimation(&off_name);
+            if self.playing && self.live {
+                // height = max(min_h, h * level), centred vertically
+                let bh = format!("Max({min_h:.2}, {h:.2} * p.L{i})");
+                let size = self
+                    .compositor
+                    .CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector2({bw:.2}, {bh})")))?;
+                let off = self.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
+                    "Vector2({x:.2}, ({h:.2} - {bh}) * 0.5)"
+                )))?;
+                size.SetReferenceParameter(&HSTRING::from("p"), &self.props)?;
+                off.SetReferenceParameter(&HSTRING::from("p"), &self.props)?;
+                g.StartAnimation(&size_name, &size)?;
+                g.StartAnimation(&off_name, &off)?;
+                continue;
+            }
             if !self.playing {
                 let bh = min_h;
                 g.SetSize(v2(bw, bh))?;

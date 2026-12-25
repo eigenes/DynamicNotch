@@ -64,7 +64,7 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 
 | Module | What it does | Built on |
 | --- | --- | --- |
-| **Media** | Artwork, title and controls for whatever is playing. The visualizer takes its color from the album art. | System Media Transport Controls |
+| **Media** | Artwork, title and controls for whatever is playing. The visualizer takes its color from the album art and moves with what you hear. | System Media Transport Controls, WASAPI loopback |
 | **Timer** | Timers and a stopwatch, with a countdown ring in the notch and a chime when done. | Ticks only while running |
 | **Downloads** | Browser downloads with size and speed, and a peek when they finish. Open the file or its folder. | `ReadDirectoryChangesW` |
 | **Clipboard** | Your recent copies: text, links, files and images. Click one to copy it again. | Memory only, skips password managers |
@@ -79,12 +79,13 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 | **Bluetooth** | Connect and disconnect peeks with the device's battery level, plus a low-battery warning. | `DeviceWatcher`, GATT Battery Service |
 | **System Stats** | CPU, RAM and GPU load on the home page, sampled only while the notch is open. | `GetSystemTimes`, PDH GPU counters |
 | **Claude Code** | Tells you when Claude finishes or needs you. Click the peek to bring its terminal back. | Stop and Notification hooks |
+| **Codex & OpenCode** | The same peeks for Codex and OpenCode: finished, needs your approval, or stopped with an error. | Codex hooks, an OpenCode plugin |
 | **Updates** | Checks once a day for a new release and peeks once per new version. Click it to open the release page. | GitHub Releases API |
 
 ## Install
 
 1. Download `dynamic-notch-…-windows-setup.exe` from the [latest release](https://github.com/eigenes/DynamicNotch/releases/latest) and run it. It installs the right build for your PC (x64 or ARM64) into `%LOCALAPPDATA%\Programs\Dynamic Notch`, needs no admin rights, and adds a Start menu entry and an uninstaller.
-2. The setup wizard opens on first start: pick your modules and look, add AI and dictation keys if you want them, and you're done. Settings is always one right-click on the notch or the tray icon away.
+2. The setup wizard opens on first start: pick your modules and look, add AI and dictation keys if you want them, and you're done. Settings is always one click away: the gear in the open notch, the tray icon, or the Start menu entry while the notch is running.
 
 **Portable instead:** download the zip for your PC (`windows-x64` for most Intel and AMD PCs, `windows-arm64` for Snapdragon and other Windows on ARM PCs), unzip it anywhere and run `dynamic-notch.exe`. Nothing else to install.
 
@@ -100,7 +101,8 @@ The notch tells you when a new version is out: a peek once per release, and **Up
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> | Open or close the notch |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Ask AI |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Dictate: tap to start and stop, or hold to talk |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Dictate: tap to start and stop, or hold to talk. <kbd>Esc</kbd> cancels |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Type the last dictation again |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> | Timer |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> | Clipboard history |
 | Volume keys | Volume peek instead of the Windows flyout |
@@ -109,7 +111,7 @@ Every shortcut can be changed or turned off in the `[hotkeys]` section of the co
 
 ## Configuration
 
-Open **Settings** from the tray icon, by right-clicking the notch, or with `dynamic-notch settings`. Nearly every option has a control there, and changes apply right away. **Layout** reorders or hides the notch's tabs and picks the home cards.
+Open **Settings** with the gear in the top-right corner of the open notch, by clicking the tray icon, by starting Dynamic Notch again from the Start menu while it runs, or with `dynamic-notch settings`. Right-click the notch or the tray icon for the quick menu. Nearly every option has a control there, and changes apply right away. **Layout** reorders or hides the notch's tabs and picks the home cards.
 
 Under the hood, settings live in `%APPDATA%\DynamicNotch\config.toml`, which is created with comments on first start. You can also edit it by hand (tray → **Open config.toml**); changes apply as soon as you save the file.
 
@@ -130,6 +132,7 @@ scale = 1.0
 toggle = "Ctrl+Alt+N"
 ai = "Ctrl+Alt+Space"
 dictate = "Ctrl+Alt+D"
+paste_last = "Ctrl+Alt+Shift+D"
 
 [modules]
 bluetooth = true           # every module can be switched off here
@@ -151,7 +154,9 @@ Ask AI and dictation are optional; everything else works without a key. The easi
 | Ask AI | Anthropic | `ANTHROPIC_API_KEY` | [platform.claude.com](https://platform.claude.com/settings/keys) |
 | Ask AI | OpenAI | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
 | Ask AI | Any OpenAI-compatible endpoint | `CUSTOM_AI_API_KEY` (optional) | Ollama, LM Studio, … |
-| Dictation | Groq Whisper | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
+| Dictation | Groq Whisper (default, free tier) | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
+| Dictation | OpenAI (gpt-transcribe) | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
+| Dictation | Any OpenAI-compatible speech server, e.g. a local Whisper | `CUSTOM_STT_API_KEY` (optional) | Speaches, LocalAI, … |
 
 You can still provide keys the old way, as environment variables or in a `.env` file (copy `.env.example`). These take priority over a key saved in settings, and settings tells you when one is in use. The notch looks for a key in this order:
 
@@ -194,9 +199,16 @@ The easiest way is **Settings → Claude Code → Install hooks** (also offered 
 
 It stays quiet while you're looking at the terminal Claude runs in, and peeks when you're not. Clicking the peek brings that terminal to the front. Add `--always` to peek even when the terminal is focused. The hook never starts the notch, so it returns immediately when the notch isn't running.
 
+### Codex and OpenCode
+
+**Settings → Codex & OpenCode** sets both up the same way.
+
+- **Codex** gets `dynamic-notch agent codex` (started through `cmd`, so it works from PowerShell too) as a `Stop` and `PermissionRequest` hook in `~/.codex/hooks.json` (or `$CODEX_HOME`), with a backup of the old file. The hooks run in the background (`"async": true`), so they can never approve, deny or slow down anything. Codex skips new hooks until you trust them: open `/hooks` in the CLI, or Settings → Hooks in the Codex app. One-shot `codex exec` runs quit before background hooks get to run, so they don't peek.
+- **OpenCode** gets a small plugin, `~/.config/opencode/plugins/dynamic-notch.js` (or under `$XDG_CONFIG_HOME`). It peeks when the main session finishes, asks for permission or a question, or fails; sub-agent sessions and cancelled turns stay quiet. It works with OpenCode 2 and with OpenCode 1 from 1.18.29. When OpenCode runs as a background server there is no terminal to find, so the peek also shows while you look at it and a click can't jump back. Restart OpenCode after setting it up. If you edit the file, Dynamic Notch leaves it alone from then on.
+
 ## Performance
 
-Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is drawn unless something changes, and the music visualizer is animated by the compositor itself, so playback costs no CPU either.
+Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is drawn unless something changes. The music visualizer is animated by the compositor; to follow the music it listens to the speakers (never the microphone) only while music plays and the notch is closed, and hands four numbers to the compositor about 60 times a second, without redrawing anything. Turn off **Follow the music** under Settings → Media and playback costs no CPU at all.
 
 | | |
 | --- | --- |
@@ -212,7 +224,7 @@ Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is 
 - No telemetry, no accounts.
 - Once a day the notch asks GitHub whether a newer release exists: one anonymous request to `api.github.com`, with no identifier other than the app version in the user agent. Nothing is downloaded or installed; the peek only opens the release page. Turn it off under **Settings → Modules**, in the tray's Modules menu, or with `updates = false` under `[modules]`.
 - Clipboard history is kept in memory only and cleared when you quit. Content that password managers mark as sensitive is never read.
-- Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq.
+- Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq, or to the dictation provider you picked (OpenAI, or your own server, in which case it stays on your network).
 - API keys are never written to the config or the log. Keys added in settings are stored encrypted in the Windows Credential Manager. Testing a key sends one request to that provider and nothing else.
 
 ## Building from source
@@ -279,8 +291,8 @@ Give it a switch in `[modules]` in [`src/config.rs`](src/config.rs) so it can be
 Add a section for the new version to [CHANGELOG.md](CHANGELOG.md), bump `version` in `Cargo.toml`, then tag and push:
 
 ```powershell
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 The [release workflow](.github/workflows/release.yml) builds x64 and ARM64 zips plus one installer for both, writes checksums and publishes the release with the changelog section as notes.

@@ -25,7 +25,7 @@ pub enum HookStatus {
 
 /// The Claude Code events we hook.
 const EVENTS: [&str; 2] = ["Stop", "Notification"];
-const BACKUP_NAME: &str = "settings.json.bak-dynamic-notch";
+#[cfg(test)]
 const TEMP_NAME: &str = "settings.json.tmp-dynamic-notch";
 
 fn claude_dir() -> Option<PathBuf> {
@@ -106,20 +106,29 @@ fn uninstall_at(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn backup(path: &Path, original: &str) -> Result<PathBuf, String> {
-    let b = path.with_file_name(BACKUP_NAME);
+/// `<file>.bak-dynamic-notch` next to `path`, replacing an older copy.
+pub(crate) fn backup(path: &Path, original: &str) -> Result<PathBuf, String> {
+    let b = path.with_file_name(format!("{}.bak-dynamic-notch", file_name(path)));
     std::fs::write(&b, original).map_err(|e| format!("Cannot write the backup {}: {e}", b.display()))?;
     Ok(b)
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_file_name(TEMP_NAME);
+/// Write to `<file>.tmp-dynamic-notch`, then rename over `path`. A symlink
+/// (settings kept in a dotfiles folder) stays one: its target is replaced.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
+    let tmp = path.with_file_name(format!("{}.tmp-dynamic-notch", file_name(path)));
     let res = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path));
     if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Cannot write settings.json: {e}"));
+        return Err(format!("Cannot write {}: {e}", file_name(path)));
     }
     Ok(())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 // --- pure helpers -----------------------------------------------------------
@@ -130,22 +139,22 @@ fn hook_command(exe: &Path) -> String {
 }
 
 /// settings.json text → JSON (a BOM and an empty file are fine).
-fn parse(text: &str) -> Result<Value, String> {
+pub(crate) fn parse(text: &str) -> Result<Value, String> {
     let t = text.strip_prefix('\u{feff}').unwrap_or(text);
     if t.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
     serde_json::from_str(t)
-        .map_err(|e| format!("settings.json is not valid JSON (line {}, column {})", e.line(), e.column()))
+        .map_err(|e| format!("The file is not valid JSON (line {}, column {})", e.line(), e.column()))
 }
 
 /// Pretty-printed with 2-space indentation, ending in a newline.
-fn to_text(v: &Value) -> String {
+pub(crate) fn to_text(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default() + "\n"
 }
 
 /// Split a command line into words, honouring double and single quotes.
-fn words(cmd: &str) -> Vec<String> {
+pub(crate) fn words(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -176,11 +185,17 @@ fn words(cmd: &str) -> Vec<String> {
 /// Does `cmd` run `dynamic-notch[.exe] claude` (any path, quoted or not,
 /// optional flags such as `--always`)?
 fn is_our_command(cmd: &str) -> bool {
+    runs_us_with(cmd, &["claude"])
+}
+
+/// Does `cmd` run `dynamic-notch[.exe]` (any path, quoted or not) followed
+/// directly by the words `verb`?
+pub(crate) fn runs_us_with(cmd: &str, verb: &[&str]) -> bool {
     let w = words(cmd);
     w.iter().enumerate().any(|(i, word)| {
         let base = word.rsplit(['\\', '/']).next().unwrap_or(word).to_ascii_lowercase();
         (base == "dynamic-notch" || base == "dynamic-notch.exe")
-            && w.get(i + 1).is_some_and(|next| next.eq_ignore_ascii_case("claude"))
+            && verb.iter().enumerate().all(|(k, v)| w.get(i + 1 + k).is_some_and(|next| next.eq_ignore_ascii_case(v)))
     })
 }
 
@@ -188,10 +203,14 @@ fn is_our_hook(h: &Value) -> bool {
     h.get("command").and_then(Value::as_str).is_some_and(is_our_command)
 }
 
-/// Is our hook registered for `event`?
-fn has_hook(settings: &Value, event: &str) -> bool {
+/// Is a hook matching `is_ours` registered for `event`?
+pub(crate) fn has_hook_with(settings: &Value, event: &str, is_ours: fn(&Value) -> bool) -> bool {
     let Some(groups) = settings.pointer(&format!("/hooks/{event}")).and_then(Value::as_array) else { return false };
-    groups.iter().any(|g| g.get("hooks").and_then(Value::as_array).is_some_and(|hs| hs.iter().any(is_our_hook)))
+    groups.iter().any(|g| g.get("hooks").and_then(Value::as_array).is_some_and(|hs| hs.iter().any(is_ours)))
+}
+
+fn has_hook(settings: &Value, event: &str) -> bool {
+    has_hook_with(settings, event, is_our_hook)
 }
 
 fn status_of(settings: &Value) -> HookStatus {
@@ -205,22 +224,34 @@ fn status_of(settings: &Value) -> HookStatus {
 /// Append a hook group running `command` to every event that lacks ours.
 /// Returns whether anything changed.
 fn add_hooks(settings: &mut Value, command: &str) -> Result<bool, String> {
-    let missing: Vec<&str> = EVENTS.iter().copied().filter(|e| !has_hook(settings, e)).collect();
+    add_hooks_with(settings, &EVENTS, &json!({ "type": "command", "command": command }), is_our_hook)
+}
+
+/// Append a group holding `handler` to every event in `events` that has no
+/// hook matching `is_ours` yet. Returns whether anything changed; on error
+/// nothing is changed.
+pub(crate) fn add_hooks_with(
+    settings: &mut Value,
+    events: &[&str],
+    handler: &Value,
+    is_ours: fn(&Value) -> bool,
+) -> Result<bool, String> {
+    let missing: Vec<&str> = events.iter().copied().filter(|e| !has_hook_with(settings, e, is_ours)).collect();
     if missing.is_empty() {
         return Ok(false);
     }
-    let root = settings.as_object_mut().ok_or("settings.json does not contain a JSON object.")?;
+    let root = settings.as_object_mut().ok_or("The file does not contain a JSON object.")?;
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
-    let hooks = hooks.as_object_mut().ok_or("\"hooks\" in settings.json is not an object.")?;
+    let hooks = hooks.as_object_mut().ok_or("\"hooks\" in the file is not an object.")?;
     for event in &missing {
         if hooks.get(*event).is_some_and(|v| !v.is_array()) {
-            return Err(format!("\"hooks.{event}\" in settings.json is not a list."));
+            return Err(format!("\"hooks.{event}\" in the file is not a list."));
         }
     }
     for event in missing {
         let list = hooks.entry(event).or_insert_with(|| Value::Array(Vec::new()));
         if let Some(list) = list.as_array_mut() {
-            list.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+            list.push(json!({ "hooks": [handler.clone()] }));
         }
     }
     Ok(true)
@@ -229,16 +260,21 @@ fn add_hooks(settings: &mut Value, command: &str) -> Result<bool, String> {
 /// Remove our hooks, plus the groups, event lists and `hooks` object that
 /// only became empty because of that. Returns whether anything changed.
 fn remove_hooks(settings: &mut Value) -> bool {
+    remove_hooks_with(settings, &EVENTS, is_our_hook)
+}
+
+/// `remove_hooks` for any set of events and any notion of "ours".
+pub(crate) fn remove_hooks_with(settings: &mut Value, events: &[&str], is_ours: fn(&Value) -> bool) -> bool {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else { return false };
     let mut changed = false;
-    for event in EVENTS {
+    for &event in events {
         let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) else { continue };
         let before = groups.len();
         let mut removed_here = false;
         groups.retain_mut(|g| {
             let Some(hs) = g.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
             let n = hs.len();
-            hs.retain(|h| !is_our_hook(h));
+            hs.retain(|h| !is_ours(h));
             if hs.len() == n {
                 return true;
             }

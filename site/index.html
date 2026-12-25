@@ -173,7 +173,7 @@
           <article class="tile" data-module="media">
             <div class="tile-art"></div>
             <h3>Media</h3>
-            <p>Artwork, title and controls for whatever is playing. The visualizer takes its color from the album art.</p>
+            <p>Artwork, title and controls for whatever is playing. The visualizer takes its color from the album art and moves with the music.</p>
             <p class="wired">System Media Transport Controls</p>
             <button class="tile-hit" type="button" aria-label="Show Media in the notch"></button>
           </article>
@@ -209,7 +209,7 @@
             <div class="tile-art"></div>
             <h3>Dictation</h3>
             <p>Hold <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>D</kbd> and speak. The text is typed into the app you were using.</p>
-            <p class="wired">WASAPI capture, Whisper on Groq</p>
+            <p class="wired">WASAPI capture, Whisper on Groq, OpenAI or your own server</p>
             <button class="tile-hit" type="button" aria-label="Show Dictation in the notch"></button>
           </article>
           <article class="tile" data-module="ai">
@@ -298,7 +298,7 @@
         <div class="perf-grid">
           <div class="section-head">
             <h2>Zero CPU while it waits.</h2>
-            <p>Written in Rust on the Windows compositor. Nothing is drawn unless something changes, and the visualizer is animated by the compositor itself, so music costs no CPU either.</p>
+            <p>Written in Rust on the Windows compositor. Nothing is drawn unless something changes, and the compositor animates the visualizer, so following the music takes four numbers per frame instead of a redraw.</p>
           </div>
           <div>
             <div class="layers-fig" id="layersFig" aria-hidden="true"></div>
@@ -344,7 +344,7 @@
             </li>
             <li>
               <h3>Run it</h3>
-              <p>The notch appears at the top of your main monitor and a short setup walks you through modules, look, keys and shortcuts. Skip any step; everything is in Settings later, from the tray icon or by right-clicking the notch.</p>
+              <p>The notch appears at the top of your main monitor and a short setup walks you through modules, look, keys and shortcuts. Skip any step; everything is in Settings later: click the gear in the open notch or the tray icon.</p>
             </li>
             <li>
               <h3>Add keys, if you want AI</h3>
