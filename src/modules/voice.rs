@@ -20,9 +20,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_NOREPEAT, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
+    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_NOREPEAT, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
 
@@ -49,6 +49,8 @@ const MAX_ROWS: usize = 5;
 const REC_COLOR: Color = palette::RED;
 /// Hotkey id for Esc, held only while recording or transcribing.
 const ESC_ID: i32 = 0x4F10;
+/// Esc with the dictation shortcut's modifiers: in hold-to-talk they are down.
+const ESC_HELD_ID: i32 = 0x4F11;
 
 enum VoiceMsg {
     Level(u64, f32),
@@ -74,6 +76,7 @@ pub struct Voice {
     phase: Phase,
     /// Bumped per recording; late messages from an older one are ignored.
     gen: u64,
+    /// Ends the recording, or aborts the transcription.
     stop: Option<Arc<AtomicBool>>,
     started_at: Instant,
     phase_at: Instant,
@@ -87,6 +90,7 @@ pub struct Voice {
     /// Last failure: (title, details).
     error: Option<(&'static str, String)>,
     dictate_vk: u16,
+    dictate_mods: HOT_KEY_MODIFIERS,
     hotkey: String,
     /// Esc is registered (see [`Voice::sync_esc`]).
     esc: bool,
@@ -110,6 +114,7 @@ impl Voice {
             copied: None,
             error: None,
             dictate_vk: 0,
+            dictate_mods: MOD_NOREPEAT,
             hotkey: String::new(),
             esc: false,
             cfg: VoiceCfg::default(),
@@ -121,7 +126,9 @@ impl Voice {
     fn apply_cfg(&mut self, cx: &Cx) {
         self.cfg = cx.cfg.voice.clone();
         self.hotkey = cx.cfg.hotkeys.dictate.clone();
-        self.dictate_vk = hotkeys::parse(&self.hotkey).map_or(0, |(_, vk)| vk as u16);
+        let (mods, vk) = hotkeys::parse(&self.hotkey).unwrap_or((MOD_NOREPEAT, 0));
+        self.dictate_vk = vk as u16;
+        self.dictate_mods = mods;
     }
 
     fn set_phase(&mut self, p: Phase) {
@@ -139,14 +146,20 @@ impl Voice {
         }
         let hwnd = self.hwnd.hwnd();
         if want {
-            match unsafe { RegisterHotKey(Some(hwnd), ESC_ID, MOD_NOREPEAT, VK_ESCAPE.0 as u32) } {
-                Ok(()) => self.esc = true,
-                Err(e) => crate::log!("voice: Esc is taken by another app: {e}"),
+            for (id, mods) in [(ESC_ID, MOD_NOREPEAT), (ESC_HELD_ID, self.dictate_mods)] {
+                if id == ESC_HELD_ID && mods == MOD_NOREPEAT {
+                    continue; // a shortcut without modifiers: the same key as above
+                }
+                if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), id, mods, VK_ESCAPE.0 as u32) } {
+                    crate::log!("voice: Esc is taken by another app: {e}");
+                }
             }
         } else {
-            let _ = unsafe { UnregisterHotKey(Some(hwnd), ESC_ID) };
-            self.esc = false;
+            for id in [ESC_ID, ESC_HELD_ID] {
+                let _ = unsafe { UnregisterHotKey(Some(hwnd), id) };
+            }
         }
+        self.esc = want;
     }
 
     /// Type the last dictation again into the focused app.
@@ -197,7 +210,7 @@ impl Voice {
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
         let (gen, max) = (self.gen, self.cfg.max_seconds);
-        let _ = std::thread::Builder::new().name("voice-record".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("voice-record".into()).spawn(move || {
             use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -209,6 +222,10 @@ impl Voice {
                 Err(e) => bus.to_module(ID, VoiceMsg::Failed(gen, "Couldn't record", e)),
             }
         });
+        if let Err(e) = spawned {
+            self.fail(cx, "Couldn't record", e.to_string());
+            return;
+        }
         crate::log!("voice: recording");
     }
 
@@ -233,16 +250,34 @@ impl Voice {
         self.set_phase(Phase::Idle);
     }
 
-    fn transcribe(&mut self, samples: Vec<i16>) {
-        let (Some(bus), Some(key)) = (self.bus.clone(), self.cfg.key()) else { return };
+    /// Back to idle (which also gives Esc back) with an error peek.
+    fn fail(&mut self, cx: &mut Cx, title: &'static str, e: String) {
+        crate::log!("voice: {title}: {e}");
+        self.stop = None;
+        self.set_phase(Phase::Idle);
+        let color = if e == audio::MUTED { palette::ORANGE } else { palette::RED };
+        cx.fx.peek(Peek::new(Icon::Mic, color, title, e.clone()).key("voice").duration_ms(4000).page(ID));
+        self.error = Some((title, e));
+    }
+
+    fn transcribe(&mut self, cx: &mut Cx, samples: Vec<i16>) {
+        // the key or the provider can have changed while recording
+        let (Some(bus), Some(key)) = (self.bus.clone(), self.cfg.key()) else {
+            let why = self.cfg.missing().unwrap_or_else(|| "No API key".into());
+            self.fail(cx, "Couldn't transcribe", why);
+            return;
+        };
         let cfg = self.cfg.clone();
         let gen = self.gen;
         self.set_phase(Phase::Transcribing);
-        let _ = std::thread::Builder::new().name("voice-stt".into()).spawn(move || {
-            let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.stop = Some(cancel.clone());
+        let spawned = std::thread::Builder::new().name("voice-stt".into()).spawn(move || {
             let t0 = Instant::now();
             let wav = audio::wav(&samples);
             match stt::transcribe(&cfg, &key, &wav, &cancel) {
+                // cancelled meanwhile: don't send the text on to the clean-up
+                Ok(_) if cancel.load(Ordering::Relaxed) => {}
                 Ok(t) => {
                     let t1 = Instant::now();
                     let text = stt::cleanup(&cfg, &key, &t.text, &t.language, &cancel);
@@ -258,6 +293,9 @@ impl Voice {
                 Err(e) => bus.to_module(ID, VoiceMsg::Failed(gen, "Couldn't transcribe", e)),
             }
         });
+        if let Err(e) = spawned {
+            self.fail(cx, "Couldn't transcribe", e.to_string());
+        }
     }
 
     /// Put `text` on the clipboard and paste it into `target` (or whatever is
@@ -400,10 +438,11 @@ impl Module for Voice {
                         .page(ID),
                     );
                 } else {
-                    self.transcribe(samples);
+                    self.transcribe(cx, samples);
                 }
             }
             VoiceMsg::Transcribed(g, text) if g == self.gen => {
+                self.stop = None;
                 self.set_phase(Phase::Idle);
                 if text.trim().is_empty() {
                     cx.fx.peek(
@@ -429,14 +468,7 @@ impl Module for Voice {
                 self.history.insert(0, Entry { text, at: cx.now });
                 self.history.truncate(HISTORY);
             }
-            VoiceMsg::Failed(g, title, e) if g == self.gen => {
-                crate::log!("voice: {title}: {e}");
-                self.stop = None;
-                self.set_phase(Phase::Idle);
-                let color = if e == audio::MUTED { palette::ORANGE } else { palette::RED };
-                cx.fx.peek(Peek::new(Icon::Mic, color, title, e.clone()).key("voice").duration_ms(4000).page(ID));
-                self.error = Some((title, e));
-            }
+            VoiceMsg::Failed(g, title, e) if g == self.gen => self.fail(cx, title, e),
             _ => {}
         }
         cx.fx.redraw = true;
@@ -459,7 +491,7 @@ impl Module for Voice {
                 }
                 cx.fx.redraw = true;
             }
-            SystemEvent::Hotkey(id) if *id == ESC_ID && self.phase != Phase::Idle => {
+            SystemEvent::Hotkey(id) if (*id == ESC_ID || *id == ESC_HELD_ID) && self.phase != Phase::Idle => {
                 self.cancel();
                 crate::log!("voice: cancelled with Esc");
                 cx.fx.peek(
