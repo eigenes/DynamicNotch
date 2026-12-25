@@ -64,7 +64,7 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 
 | Module | What it does | Built on |
 | --- | --- | --- |
-| **Media** | Artwork, title and controls for whatever is playing. The visualizer takes its color from the album art. | System Media Transport Controls |
+| **Media** | Artwork, title and controls for whatever is playing. The visualizer takes its color from the album art and moves with what you hear. | System Media Transport Controls, WASAPI loopback |
 | **Timer** | Timers and a stopwatch, with a countdown ring in the notch and a chime when done. | Ticks only while running |
 | **Downloads** | Browser downloads with size and speed, and a peek when they finish. Open the file or its folder. | `ReadDirectoryChangesW` |
 | **Clipboard** | Your recent copies: text, links, files and images. Click one to copy it again. | Memory only, skips password managers |
@@ -196,7 +196,7 @@ It stays quiet while you're looking at the terminal Claude runs in, and peeks wh
 
 ## Performance
 
-Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is drawn unless something changes, and the music visualizer is animated by the compositor itself, so playback costs no CPU either.
+Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is drawn unless something changes. The music visualizer is animated by the compositor; to follow the music it listens to the speakers (never the microphone) only while music plays and the notch is closed, and hands four numbers to the compositor about 60 times a second, without redrawing anything. Turn off **Follow the music** under Settings → Media and playback costs no CPU at all.
 
 | | |
 | --- | --- |

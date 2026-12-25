@@ -41,10 +41,13 @@ use crate::modules::{
 use crate::pacer::Pacer;
 use crate::panel::{self, Open, SetupKind};
 use crate::sys::dragdrop::{self, DropEvent};
+use crate::sys::loopback::Meter;
 use crate::tray::{self, MenuState, Tray};
 use crate::ui::{ButtonStyle, Input, Ui};
 use crate::util::{palette, Color, Rect, SendHwnd};
-use crate::window::{WM_APP_BUS, WM_APP_DRAG, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_HOTKEYS, WM_APP_TRAY};
+use crate::window::{
+    WM_APP_BUS, WM_APP_DRAG, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_HOTKEYS, WM_APP_LEVELS, WM_APP_TRAY,
+};
 use crate::{ipc, log, sys};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
@@ -170,6 +173,8 @@ pub struct App {
     res: Res,
     host: Host,
     pacer: Pacer,
+    /// Speaker loudness for the visualizer; runs only while bars show music.
+    meter: Meter,
     bus: Bus,
     rx: Receiver<Msg>,
     modules: Vec<Box<dyn Module>>,
@@ -261,6 +266,7 @@ impl App {
             res,
             host,
             pacer,
+            meter: Meter::new(shwnd),
             bus,
             rx,
             modules,
@@ -400,6 +406,14 @@ impl App {
             }
             WM_APP_BUS => {
                 self.drain_bus();
+                Some(LRESULT(0))
+            }
+            WM_APP_LEVELS => {
+                match self.meter.take() {
+                    Some(l) => self.host.bars.set_levels(&l),
+                    None if self.meter.failed() => self.host.bars.set_live(false),
+                    None => {}
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_WAKE => {
@@ -1985,12 +1999,24 @@ impl App {
         // compositor-driven visualizer
         let show_bars = self.cfg.media.visualizer && self.mode == Mode::Idle;
         match bars {
-            Some((r, c, playing)) if show_bars && a_compact > 0.01 => {
+            // (hidden for fullscreen or by the user: the bars fade out and
+            // the last frame lands in the other arm, which stops listening)
+            Some((r, c, playing)) if show_bars && a_compact > 0.01 && self.anim.shown.value > 0.01 => {
                 let s = self.scale;
                 let pr = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+                // listen only while the bars show music that is playing
+                if playing && self.cfg.media.follow_audio {
+                    self.meter.start();
+                } else {
+                    self.meter.stop();
+                }
+                self.host.bars.set_live(self.meter.running() && !self.meter.failed());
                 self.host.bars.update(pr, c, a_compact * self.anim.shown.value, playing);
             }
-            _ => self.host.bars.hide(),
+            _ => {
+                self.meter.stop();
+                self.host.bars.hide();
+            }
         }
 
         // blur behind the notch body

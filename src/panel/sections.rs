@@ -1323,6 +1323,17 @@ fn media(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay) {
         sh.set("media", "visualizer", &sh.cfg.media.visualizer);
     }
     let m = &mut sh.cfg.media;
+    if toggle_row(
+        cx,
+        l,
+        "me.live",
+        "Follow the music",
+        "The bars move with what you hear. Listens to the speakers only while music plays, never the microphone.",
+        &mut m.follow_audio,
+    ) {
+        sh.set("media", "follow_audio", &sh.cfg.media.follow_audio);
+    }
+    let m = &mut sh.cfg.media;
     if toggle_row(cx, l, "me.peek", "Peek on track change", "", &mut m.peek_on_track_change) {
         sh.set("media", "peek_on_track_change", &sh.cfg.media.peek_on_track_change);
     }

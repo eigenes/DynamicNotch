@@ -196,6 +196,9 @@ impl Modules {
 #[serde(default)]
 pub struct MediaCfg {
     pub visualizer: bool,
+    /// Bars follow what the speakers play (WASAPI loopback) instead of a
+    /// canned animation.
+    pub follow_audio: bool,
     /// Show a peek when the track changes.
     pub peek_on_track_change: bool,
     /// Keep the live activity this many seconds after playback pauses.
@@ -204,7 +207,7 @@ pub struct MediaCfg {
 
 impl Default for MediaCfg {
     fn default() -> Self {
-        Self { visualizer: true, peek_on_track_change: true, linger_after_pause_secs: 20 }
+        Self { visualizer: true, follow_audio: true, peek_on_track_change: true, linger_after_pause_secs: 20 }
     }
 }
 
@@ -792,6 +795,8 @@ updates = true
 
 [media]
 visualizer = true
+# Bars follow the music you hear (only while it plays and the notch is closed); false = a canned animation
+follow_audio = true
 peek_on_track_change = true
 linger_after_pause_secs = 20
 
