@@ -87,6 +87,7 @@ pub fn run_agent(args: &[String]) {
 /// the tool's name.
 fn agent_message(payload: &Value) -> Option<String> {
     let s = |p: &str| payload.pointer(p).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    // the field is there but null when Codex has no reason to give
     s("/tool_input/description").or_else(|| s("/tool_name")).map(|m| m.chars().take(200).collect())
 }
 

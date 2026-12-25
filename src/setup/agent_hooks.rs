@@ -10,6 +10,8 @@
 //! * OpenCode: a small plugin, `plugins/dynamic-notch.js` in OpenCode's
 //!   config folder (`$XDG_CONFIG_HOME/opencode`, default `~/.config/opencode`).
 //!   It starts `dynamic-notch agent opencode <event>` and never waits for it.
+//!   One file serves both plugin APIs: OpenCode 2 calls `setup`, OpenCode 1
+//!   (from 1.18.29, the first to take an object) calls `server`.
 //!
 //! The same rules as for Claude Code: only our own entries are added or
 //! removed, a backup is written before a JSON file changes, new files go
@@ -68,7 +70,7 @@ impl Agent {
         let path = self.file().ok_or("Cannot find your user folder.")?;
         match self {
             Agent::Codex => {
-                let backup = codex_install_at(&path, &hook_command(&exe_path(), "codex"))?;
+                let backup = codex_install_at(&path, &codex_command(&exe_path()))?;
                 let mut note = "Added. Open /hooks in Codex (Settings → Hooks in the app) and trust the two Dynamic Notch hooks; Codex skips new hooks until you do.".to_string();
                 if let Some(b) = backup {
                     note.push_str(&format!(" Your previous hooks.json is saved as {}.", b.display()));
@@ -126,8 +128,12 @@ fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dynamic-notch.exe"))
 }
 
-fn hook_command(exe: &Path, agent: &str) -> String {
-    format!("\"{}\" agent {agent}", exe.display())
+/// Codex on Windows runs hooks in the session's shell, usually PowerShell,
+/// where a line starting with a quoted path is a syntax error; `&` in front
+/// would break cmd.exe. This line works in both. `call` keeps cmd from
+/// stripping the quotes when the path contains `&` or parentheses.
+fn codex_command(exe: &Path) -> String {
+    format!("cmd /d /c call \"{}\" agent codex", exe.display())
 }
 
 // --- Codex ------------------------------------------------------------------
@@ -270,52 +276,122 @@ fn plugin_uninstall_at(path: &Path) -> Result<(), String> {
 }
 
 const PLUGIN_TEMPLATE: &str = r#"// Dynamic Notch: a peek in the notch when OpenCode finishes or needs you.
-// Written by Dynamic Notch (Settings -> Agents), which also removes it.
+// Written by Dynamic Notch (Settings -> Codex & OpenCode), which also removes it.
 // If you edit this file, Dynamic Notch leaves it alone from then on.
 import { spawn } from "node:child_process"
 
 const EXE = __EXE__
 
-export const DynamicNotch = async ({ client, directory }) => {
-  const send = (event, message) => {
-    try {
-      const args = ["agent", "opencode", event]
-      if (message) args.push(String(message).slice(0, 300))
-      spawn(EXE, args, { cwd: directory, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref()
-    } catch {}
-  }
-  // sub-agent sessions finish all the time; only the main session matters
-  const isChild = async (id) => {
-    if (!id) return false
-    try {
-      const r = await client.session.get({ path: { id } })
-      return Boolean(r?.data?.parentID)
-    } catch {
-      return false
-    }
-  }
-  return {
-    event: async ({ event }) => {
-      const p = event?.properties ?? {}
-      switch (event?.type) {
-        case "session.idle":
-          if (!(await isChild(p.sessionID))) send("stop")
+const send = (cwd, event, message) => {
+  try {
+    const args = ["agent", "opencode", event]
+    if (message) args.push(String(message).slice(0, 300))
+    spawn(EXE, args, { cwd, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref()
+  } catch {}
+}
+
+const EVENTS_V2 = [
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "permission.asked",
+  "form.created",
+]
+
+export default {
+  id: "dynamic-notch",
+
+  // OpenCode 2
+  setup(ctx) {
+    const controller = new AbortController()
+    const here = ctx.location?.directory
+    const children = new Map() // running sub-agent session -> its parent
+    const handle = async (type, data) => {
+      const id = data.sessionID ?? data.form?.sessionID
+      let session
+      try {
+        session = await ctx.session.get({ sessionID: id })
+      } catch {}
+      // every open project loads this plugin and sees the events of all of them
+      const cwd = session?.location?.directory ?? here
+      if (cwd !== here) return
+      const child = session?.parentID
+      switch (type) {
+        case "session.execution.started":
+          if (child) children.set(id, child)
           break
-        case "permission.updated":
+        case "session.execution.succeeded":
+          children.delete(id)
+          // a running sub-agent wakes its parent again: not finished yet
+          if (!child && ![...children.values()].includes(id)) send(cwd, "stop")
+          break
+        case "session.execution.failed":
+          children.delete(id)
+          if (!child) send(cwd, "error", data.error?.message)
+          break
+        case "session.execution.interrupted":
+          children.delete(id)
+          break
         case "permission.asked":
-          send("attention", p.title)
+          send(cwd, "attention", data.message ?? data.action)
           break
-        case "question.asked":
-          send("attention")
-          break
-        case "session.error":
-          if (p.error?.name !== "MessageAbortedError" && !(await isChild(p.sessionID))) {
-            send("error", p.error?.data?.message)
-          }
+        case "form.created":
+          send(cwd, "attention", data.form?.title)
           break
       }
-    },
-  }
+    }
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ types: EVENTS_V2, signal: controller.signal })) {
+          await handle(event.type, event.data ?? {})
+        }
+      } catch {}
+    })()
+    return () => controller.abort()
+  },
+
+  // OpenCode 1
+  async server({ client, directory }) {
+    // sub-agent sessions finish all the time; only the main session matters
+    const isChild = async (id) => {
+      if (!id) return false
+      try {
+        const r = await client.session.get({ path: { id } })
+        return Boolean(r?.data?.parentID)
+      } catch {
+        return false
+      }
+    }
+    // a failed or cancelled turn also ends with session.idle: not "finished"
+    const failed = new Set()
+    return {
+      event: async ({ event }) => {
+        const p = event?.properties ?? {}
+        switch (event?.type) {
+          case "session.status":
+            if (p.status?.type === "busy") failed.delete(p.sessionID)
+            break
+          case "session.idle":
+            if (!failed.has(p.sessionID) && !(await isChild(p.sessionID))) send(directory, "stop")
+            break
+          case "permission.updated":
+          case "permission.asked":
+            send(directory, "attention", p.title ?? p.permission)
+            break
+          case "question.asked":
+            send(directory, "attention")
+            break
+          case "session.error":
+            if (p.sessionID) failed.add(p.sessionID)
+            if (p.error?.name !== "MessageAbortedError" && !(await isChild(p.sessionID))) {
+              send(directory, "error", p.error?.data?.message)
+            }
+            break
+        }
+      },
+    }
+  },
 }
 "#;
 
@@ -333,7 +409,8 @@ mod tests {
 
     #[test]
     fn codex_commands() {
-        let cmd = hook_command(Path::new(EXE), "codex");
+        let cmd = codex_command(Path::new(EXE));
+        assert!(!cmd.starts_with('"'), "PowerShell would not run it");
         assert!(runs_us_with(&cmd, &["agent", "codex"]));
         assert!(is_codex_hook(&codex_handler(&cmd)));
         assert!(!is_codex_hook(&json!({ "command": "dynamic-notch agent opencode" })));
@@ -345,7 +422,7 @@ mod tests {
     fn codex_file_round_trip() {
         let dir = temp("codex");
         let path = dir.join("hooks.json");
-        let cmd = hook_command(Path::new(EXE), "codex");
+        let cmd = codex_command(Path::new(EXE));
         assert_eq!(codex_status_at(&path), AgentStatus::NotFound);
         assert!(codex_install_at(&path, &cmd).is_err());
 
@@ -383,7 +460,13 @@ mod tests {
             t.contains(r#"const EXE = "C:\\Users\\me\\AppData\\Local\\Programs\\Dynamic Notch\\dynamic-notch.exe""#)
         );
         assert!(unmodified_body(&t).is_some());
-        assert!(unmodified_body(&t.replace("send(\"stop\")", "send(\"x\")")).is_none());
+        // one default export with both entry points; OpenCode 1 would run a
+        // second export as another plugin, OpenCode 2 loads nothing else
+        assert_eq!(t.matches("\nexport ").count(), 1);
+        for part in ["\nexport default {", "\n  id: ", "\n  setup(ctx) {", "\n  async server({"] {
+            assert!(t.contains(part), "{part}");
+        }
+        assert!(unmodified_body(&t.replace("\"stop\"", "\"x\"")).is_none());
         assert!(unmodified_body(&t.replace('\n', "\r\n")).is_none(), "line endings changed = edited");
         assert!(unmodified_body("export const X = 1\n").is_none());
     }
@@ -408,7 +491,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), moved);
 
         // edited by hand → never overwritten or removed
-        let edited = moved.replace("send(\"stop\")", "send(\"stop\"); console.log(1)");
+        let edited = moved.replace("\"stop\"", "\"done\"");
+        assert_ne!(edited, moved);
         std::fs::write(&path, &edited).unwrap();
         assert_eq!(plugin_status_at(&path, &wanted), AgentStatus::Modified);
         assert!(plugin_install_at(&path, &wanted).is_err());

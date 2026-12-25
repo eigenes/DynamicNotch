@@ -113,8 +113,11 @@ pub(crate) fn backup(path: &Path, original: &str) -> Result<PathBuf, String> {
     Ok(b)
 }
 
-/// Write to `<file>.tmp-dynamic-notch`, then rename over `path`.
+/// Write to `<file>.tmp-dynamic-notch`, then rename over `path`. A symlink
+/// (settings kept in a dotfiles folder) stays one: its target is replaced.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
     let tmp = path.with_file_name(format!("{}.tmp-dynamic-notch", file_name(path)));
     let res = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path));
     if let Err(e) = res {

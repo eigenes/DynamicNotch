@@ -33,7 +33,7 @@ USAGE:
   dynamic-notch ask <prompt>         ask the AI
   dynamic-notch claude [--always]    Claude Code hook (reads the hook JSON on stdin)
   dynamic-notch agent <codex|opencode> [event] [message]
-                                     Codex hook / OpenCode plugin (see Settings > Agents)
+                                     Codex hook / OpenCode plugin (see Settings > Codex & OpenCode)
   dynamic-notch settings [section]   open settings (general, appearance, layout, hotkeys,
                                      modules, ai, dictation, media, timer, clipboard,
                                      downloads, battery, locks, shelf, ports, osd,
