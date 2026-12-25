@@ -1327,7 +1327,7 @@ fn speech_models(cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut Lay) {
     let speech = model_choices(live, prov.models, &sh.cfg.voice.model);
     let desc = match prov.id {
         "groq" => "Turbo is faster; the full model is a little more accurate.",
-        _ => "Mini is faster and cheaper; the full model is a little more accurate.",
+        _ => "The model that turns speech into text.",
     };
     model_dropdown(cx, sh, l, speech, desc);
     // OpenAI: the chat models the Ask AI key check found, if any
@@ -1742,9 +1742,11 @@ fn agents(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay) {
         let (agent, status) = sh.agents[i].clone();
         let (g, c, msg) = match &status {
             AgentStatus::Installed => (glyph::CHECK, palette::GREEN, format!("{} is set up.", agent.name())),
-            AgentStatus::NeedsUpdate => {
-                (glyph::WARNING, palette::ORANGE, format!("{} is set up for an older copy. Update it.", agent.name()))
-            }
+            AgentStatus::NeedsUpdate => (
+                glyph::WARNING,
+                palette::ORANGE,
+                format!("{}: incomplete or for an older copy. Update it.", agent.name()),
+            ),
             AgentStatus::NotInstalled => (glyph::INFO, palette::TEXT_DIM, format!("{}: not set up yet.", agent.name())),
             AgentStatus::NotFound => {
                 (glyph::INFO, palette::TEXT_DIM, format!("{} doesn't seem to be installed.", agent.name()))

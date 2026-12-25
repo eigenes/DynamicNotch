@@ -1339,7 +1339,9 @@ impl App {
             return;
         };
         let rest: Vec<String> = args[1..].to_vec();
-        log!("ipc: {verb} {rest:?}");
+        // an agent's message is its own text (an error can quote a key): not for the log
+        let shown = if verb == "agent" { &rest[..rest.len().min(2)] } else { &rest[..] };
+        log!("ipc: {verb} {shown:?}");
         match verb.as_str() {
             "toggle" => self.toggle(),
             "expand" | "show" | "open" => {
@@ -2683,7 +2685,8 @@ fn setup_due(first_run: bool, seen: u32, cfg: &config::Config, has_key: impl Fn(
     let m = &cfg.modules;
     // A custom endpoint may need no key at all: only the other module's key counts then.
     let ai_key = cfg.ai.provider().id != "custom" && has_key(cfg.ai.key_var());
-    let voice_key = cfg.voice.provider().id != "custom" && has_key(cfg.voice.key_var());
+    let voice_key = (cfg.voice.provider().id != "custom" && has_key(cfg.voice.key_var()))
+        || (cfg.voice.legacy_key && has_key(config::GROQ_KEY_VAR));
     if (m.ai || m.voice) && !ai_key && !voice_key {
         SetupDue::Open(SetupKind::Update)
     } else {

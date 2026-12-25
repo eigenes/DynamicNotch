@@ -310,7 +310,7 @@ fn provider_message(v: &Value) -> Option<String> {
 
 /// Remove anything that could be (part of) the key from a provider message,
 /// e.g. OpenAI's "Incorrect API key provided: sk-proj-****abcd".
-fn scrub(msg: &str, key: &str) -> String {
+pub(crate) fn scrub(msg: &str, key: &str) -> String {
     let mut s = msg.to_string();
     if key.len() >= 4 {
         s = s.replace(key, "");
@@ -397,6 +397,10 @@ fn parse_models(service: Service, v: &Value) -> Vec<String> {
 
 fn is_transcription_model(id: &str) -> bool {
     let l = id.to_ascii_lowercase();
+    // "live" / "realtime" models only take streamed audio
+    if l.contains("-live") || l.contains("realtime") {
+        return false;
+    }
     l.contains("whisper") || l.contains("transcrib") || l.contains("parakeet") || l.contains("canary")
 }
 
@@ -581,10 +585,9 @@ mod tests {
         assert_eq!(url, "http://localhost:8000/v1/models");
         assert!(!h.iter().any(|(k, _)| *k == "Authorization"));
         // OpenAI: transcription models only, the preset default first
-        let body =
-            r#"{"data":[{"id":"gpt-5-mini"},{"id":"whisper-1"},{"id":"gpt-4o-mini-transcribe"},{"id":"tts-1"}]}"#;
+        let body = r#"{"data":[{"id":"gpt-5-mini"},{"id":"whisper-1"},{"id":"gpt-live-transcribe"},{"id":"gpt-transcribe"},{"id":"tts-1"}]}"#;
         let Check::Valid { models, .. } = interpret("stt-openai", 200, body.as_bytes(), "sk-x") else { panic!() };
-        assert_eq!(models, ["gpt-4o-mini-transcribe", "whisper-1"]);
+        assert_eq!(models, ["gpt-transcribe", "whisper-1"]);
         // a local server: speech models when it names them, else everything
         let body = r#"{"data":[{"id":"Systran/faster-whisper-small"},{"id":"llama3"}]}"#;
         let Check::Valid { models, .. } = interpret("stt-custom", 200, body.as_bytes(), "") else { panic!() };

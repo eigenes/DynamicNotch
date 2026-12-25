@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{json, Value};
 
 use crate::config::VoiceCfg;
+use crate::setup::keycheck::scrub;
 use crate::sys::http::{self, Timeouts};
 
 /// Transcripts shorter than this skip the clean-up pass.
@@ -19,7 +20,7 @@ pub struct Transcript {
 }
 
 /// `verbose_json` also returns the spoken language, but only Whisper models
-/// offer it (OpenAI's gpt-4o-*-transcribe accept `json` alone).
+/// offer it (OpenAI's transcribe models accept `json` alone).
 fn response_format(model: &str) -> &'static str {
     if model.to_ascii_lowercase().contains("whisper") {
         "verbose_json"
@@ -37,16 +38,27 @@ fn auth(key: &str) -> Vec<(&'static str, String)> {
     }
 }
 
+/// Form fields next to the audio, without the vocabulary prompt.
+fn speech_fields(cfg: &VoiceCfg) -> Vec<(&'static str, &str)> {
+    let mut fields = vec![("model", cfg.model.as_str()), ("response_format", response_format(&cfg.model))];
+    // gpt-transcribe replaced `language` with a list and has no use for `temperature`
+    let new_api = cfg.model.starts_with("gpt-transcribe");
+    if !new_api {
+        fields.push(("temperature", "0"));
+    }
+    let lang = cfg.language.trim();
+    if !lang.is_empty() {
+        fields.push((if new_api { "languages[]" } else { "language" }, lang));
+    }
+    fields
+}
+
 pub fn transcribe(cfg: &VoiceCfg, key: &str, wav: &[u8], cancel: &AtomicBool) -> Result<Transcript, String> {
     let boundary = format!("----DynamicNotch{:x}", wav.len() as u64 ^ 0x5eed_cafe);
     let vocab = cfg.vocabulary.join(", ");
-    let mut fields: Vec<(&str, &str)> =
-        vec![("model", cfg.model.as_str()), ("response_format", response_format(&cfg.model)), ("temperature", "0")];
+    let mut fields = speech_fields(cfg);
     if !vocab.is_empty() {
         fields.push(("prompt", vocab.as_str()));
-    }
-    if !cfg.language.trim().is_empty() {
-        fields.push(("language", cfg.language.trim()));
     }
     let body = multipart(&boundary, &fields, ("file", "audio.wav", "audio/wav", wav));
     if cfg.model.trim().is_empty() {
@@ -60,7 +72,7 @@ pub fn transcribe(cfg: &VoiceCfg, key: &str, wav: &[u8], cancel: &AtomicBool) ->
     let (status, resp) =
         http::fetch("POST", &url, &headers, &body, Timeouts(10_000, 10_000, send_ms, 60_000), 1 << 20, cancel)?;
     if status != 200 {
-        return Err(api_error(cfg, status, &resp));
+        return Err(api_error(cfg, key, status, &resp));
     }
     let v: Value =
         serde_json::from_slice(&resp).map_err(|_| format!("unexpected response from {}", provider_label(cfg)))?;
@@ -97,7 +109,7 @@ pub fn cleanup(cfg: &VoiceCfg, key: &str, raw: &str, language: &str, cancel: &At
             .ok()
             .and_then(|v| v.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string)),
         Ok((status, resp)) => {
-            crate::log!("voice cleanup skipped: {}", api_error(cfg, status, &resp));
+            crate::log!("voice cleanup skipped: {}", api_error(cfg, key, status, &resp));
             None
         }
         Err(e) => {
@@ -118,11 +130,18 @@ fn cleanup_body(cfg: &VoiceCfg, raw: &str, language: &str, medium: bool) -> Valu
         // OpenAI takes `max_completion_tokens` (reasoning counts against it),
         // and its reasoning models reject any temperature but the default
         let mut b = json!({ "model": cfg.cleanup_model, "max_completion_tokens": max + 2048, "messages": messages });
-        // GPT-6 models can skip reasoning, which keeps the clean-up quick
-        if cfg.cleanup_model.starts_with("gpt-6") {
+        // these can skip reasoning, which keeps the clean-up quick; some
+        // other GPT-6 models reject "none"
+        if ["gpt-6-luna", "gpt-6.1-terra"].iter().any(|m| cfg.cleanup_model.starts_with(m)) {
             b["reasoning_effort"] = json!("none");
         }
         b
+    } else if cfg.provider().id == "groq" && cfg.cleanup_model.starts_with("openai/gpt-oss") {
+        // reasoning cannot be turned off here, only kept short and out of the answer
+        json!({
+            "model": cfg.cleanup_model, "temperature": 0, "max_completion_tokens": max + 1024,
+            "reasoning_effort": "low", "include_reasoning": false, "messages": messages,
+        })
     } else {
         json!({ "model": cfg.cleanup_model, "temperature": 0, "max_tokens": max, "messages": messages })
     }
@@ -220,10 +239,13 @@ fn provider_label(cfg: &VoiceCfg) -> &'static str {
     }
 }
 
-fn api_error(cfg: &VoiceCfg, status: u16, body: &[u8]) -> String {
+/// The server's error for the user and the log, without any part of `key`
+/// (OpenAI quotes some of it back; a custom server might quote all of it).
+fn api_error(cfg: &VoiceCfg, key: &str, status: u16, body: &[u8]) -> String {
     let msg = serde_json::from_slice::<Value>(body)
         .ok()
-        .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
+        .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(|m| scrub(m, key)))
+        .filter(|m| !m.is_empty())
         .unwrap_or_else(|| format!("HTTP {status}"));
     let key_hint = format!(" (check your {} key in Settings → Dictation)", cfg.provider().name);
     let hint = match status {
@@ -324,7 +346,7 @@ mod tests {
                 r#"{"text":" um so this is uh a test of the dictation ","language":"English"}"#.into()
             } else {
                 let v: Value = serde_json::from_slice(body).unwrap();
-                assert_eq!(v["model"], "llama-3.1-8b-instant");
+                assert_eq!(v["model"], "openai/gpt-oss-20b");
                 assert!(v["messages"][0]["content"].as_str().unwrap().contains("English"));
                 r#"{"choices":[{"message":{"content":"So this is a test of the dictation."}}]}"#.into()
             }
@@ -380,13 +402,23 @@ mod tests {
     #[test]
     fn request_shapes() {
         assert_eq!(response_format("whisper-large-v3-turbo"), "verbose_json");
-        assert_eq!(response_format("gpt-4o-mini-transcribe"), "json");
+        assert_eq!(response_format("gpt-transcribe"), "json");
         assert!(auth("").is_empty());
-        let mut cfg = VoiceCfg::default();
+        let mut cfg = VoiceCfg { language: "de".into(), ..VoiceCfg::default() };
+        let f = speech_fields(&cfg);
+        assert!(f.contains(&("language", "de")) && f.contains(&("temperature", "0")));
         let groq = cleanup_body(&cfg, "raw text", "", false);
-        assert_eq!(groq["temperature"], 0);
-        assert!(groq.get("max_tokens").is_some());
+        assert_eq!((groq["temperature"].as_i64(), groq["reasoning_effort"].as_str()), (Some(0), Some("low")));
+        assert_eq!(groq["include_reasoning"], false);
+        assert!(groq["max_completion_tokens"].as_u64().unwrap() > 1024);
+        // other servers get the plain, widely supported request
+        let mut own = VoiceCfg { cleanup_model: "openai/gpt-oss-20b".into(), ..VoiceCfg::default() };
+        own.provider = "custom".into();
+        let own = cleanup_body(&own, "raw text", "", false);
+        assert!(own.get("max_tokens").is_some() && own.get("reasoning_effort").is_none());
         cfg.switch_provider("openai");
+        let f = speech_fields(&cfg);
+        assert!(f.contains(&("languages[]", "de")) && !f.iter().any(|(k, _)| matches!(*k, "language" | "temperature")));
         let openai = cleanup_body(&cfg, "raw text", "", false);
         assert!(openai.get("temperature").is_none() && openai.get("max_tokens").is_none());
         assert_eq!(openai["model"], "gpt-6-luna");
@@ -398,12 +430,19 @@ mod tests {
     fn errors() {
         let cfg = VoiceCfg::default();
         assert_eq!(
-            api_error(&cfg, 401, br#"{"error":{"message":"Invalid API Key"}}"#),
+            api_error(&cfg, "gsk_x", 401, br#"{"error":{"message":"Invalid API Key"}}"#),
             "Invalid API Key (check your Groq key in Settings → Dictation)"
         );
-        assert_eq!(api_error(&cfg, 500, b"oops"), "HTTP 500");
+        assert_eq!(api_error(&cfg, "", 500, b"oops"), "HTTP 500");
         let mut openai = VoiceCfg::default();
         openai.switch_provider("openai");
-        assert!(api_error(&openai, 401, b"").contains("OpenAI key"));
+        assert!(api_error(&openai, "", 401, b"").contains("OpenAI key"));
+        // whatever a server quotes back, the key stays out of the notch and the log
+        let key = "sk-proj-abcdefghijklmnop1234";
+        for said in [key, "sk-proj-********1234", "Bearer sk-proj-abcdefghijklmnop1234,"] {
+            let body = json!({ "error": { "message": format!("Incorrect API key provided: {said}. See the docs.") } });
+            let e = api_error(&openai, key, 401, body.to_string().as_bytes());
+            assert!(e.contains("Incorrect API key") && !e.contains("sk-proj") && !e.contains("1234"), "{e}");
+        }
     }
 }
