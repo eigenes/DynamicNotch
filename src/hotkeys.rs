@@ -90,6 +90,12 @@ fn key_code(k: &str) -> Option<u32> {
     None
 }
 
+/// "Paste last" came after 0.3.0 with a default shortcut. If someone already
+/// uses those keys for another action, theirs wins without a warning.
+fn yields(s: &str, others: &[(Action, &String)]) -> bool {
+    parse(s).is_some_and(|k| others.iter().any(|(_, o)| parse(o) == Some(k)))
+}
+
 /// Register all configured hotkeys. Returns what succeeded and a list of
 /// human-readable failures (bad syntax or already taken by another app).
 pub fn register_all(hwnd: HWND, cfg: &HotkeyCfg) -> (Vec<Registered>, Vec<String>) {
@@ -106,7 +112,7 @@ pub fn register_all(hwnd: HWND, cfg: &HotkeyCfg) -> (Vec<Registered>, Vec<String
         (Action::PasteLast, &cfg.paste_last),
     ];
     for (i, (action, s)) in list.iter().enumerate() {
-        if s.trim().is_empty() {
+        if s.trim().is_empty() || (*action == Action::PasteLast && yields(s, &list[..i])) {
             continue;
         }
         match parse(s) {
@@ -145,5 +151,8 @@ mod tests {
         assert_eq!(parse("Alt+F12").unwrap().1, VK_F12.0 as u32);
         assert!(parse("Ctrl+Nope").is_none());
         assert!(parse("").is_none());
+        let (toggle, off) = ("shift+ctrl+alt+d".to_string(), String::new());
+        assert!(yields("Ctrl+Alt+Shift+D", &[(Action::Toggle, &toggle)]));
+        assert!(!yields("Ctrl+Alt+Shift+D", &[(Action::Dictate, &"Ctrl+Alt+D".to_string()), (Action::Ai, &off)]));
     }
 }
