@@ -32,10 +32,12 @@ USAGE:
   dynamic-notch timer <minutes>
   dynamic-notch ask <prompt>         ask the AI
   dynamic-notch claude [--always]    Claude Code hook (reads the hook JSON on stdin)
+  dynamic-notch agent <codex|opencode> [event] [message]
+                                     Codex hook / OpenCode plugin (see Settings > Agents)
   dynamic-notch settings [section]   open settings (general, appearance, layout, hotkeys,
                                      modules, ai, dictation, media, timer, clipboard,
                                      downloads, battery, locks, shelf, ports, osd,
-                                     bluetooth, claude, about)
+                                     bluetooth, claude, agents, about)
   dynamic-notch setup                run the setup wizard again
   dynamic-notch update               check for a new release now
   dynamic-notch toggle | expand | collapse | ai | reload | quit

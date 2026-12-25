@@ -43,6 +43,10 @@ fn main() {
         claude::run(&args[1..]);
         return;
     }
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("agent")) {
+        claude::run_agent(&args[1..]);
+        return;
+    }
 
     let Some(_instance) = ipc::acquire_single_instance() else {
         // Already running: hand our command line to the existing instance.

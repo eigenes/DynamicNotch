@@ -79,6 +79,7 @@ Each module is a single Rust file that sleeps until Windows tells it something c
 | **Bluetooth** | Connect and disconnect peeks with the device's battery level, plus a low-battery warning. | `DeviceWatcher`, GATT Battery Service |
 | **System Stats** | CPU, RAM and GPU load on the home page, sampled only while the notch is open. | `GetSystemTimes`, PDH GPU counters |
 | **Claude Code** | Tells you when Claude finishes or needs you. Click the peek to bring its terminal back. | Stop and Notification hooks |
+| **Codex & OpenCode** | The same peeks for Codex and OpenCode: finished, needs your approval, or stopped with an error. | Codex hooks, an OpenCode plugin |
 | **Updates** | Checks once a day for a new release and peeks once per new version. Click it to open the release page. | GitHub Releases API |
 
 ## Install
@@ -193,6 +194,13 @@ The easiest way is **Settings → Claude Code → Install hooks** (also offered 
 ```
 
 It stays quiet while you're looking at the terminal Claude runs in, and peeks when you're not. Clicking the peek brings that terminal to the front. Add `--always` to peek even when the terminal is focused. The hook never starts the notch, so it returns immediately when the notch isn't running.
+
+### Codex and OpenCode
+
+**Settings → Codex & OpenCode** sets both up the same way.
+
+- **Codex** gets `dynamic-notch agent codex` as a `Stop` and `PermissionRequest` hook in `~/.codex/hooks.json` (or `$CODEX_HOME`), with a backup of the old file. The hooks run in the background (`"async": true`), so they can never approve, deny or slow down anything. Codex skips new hooks until you trust them: open `/hooks` in the CLI, or Settings → Hooks in the Codex app.
+- **OpenCode** gets a small plugin, `~/.config/opencode/plugins/dynamic-notch.js` (or under `$XDG_CONFIG_HOME`). It peeks when the main session goes idle, asks for permission or a question, or fails; sub-agent sessions and cancelled turns stay quiet. Restart OpenCode after setting it up. If you edit the file, Dynamic Notch leaves it alone from then on.
 
 ## Performance
 

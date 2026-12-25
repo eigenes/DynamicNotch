@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 
 use crate::config::{self, Config, LoadResult};
 use crate::gfx::ImageData;
+use crate::setup::agent_hooks::{Agent, AgentStatus};
 use crate::setup::claude_hook::{self, HookStatus};
 use crate::setup::keycheck::{self, Check};
 use crate::sys::dotenv::{self, KeySource};
@@ -209,6 +210,9 @@ pub struct Shared {
     pub mic: Mic,
     pub hook: HookStatus,
     pub hook_note: Option<(bool, String)>,
+    /// Codex / OpenCode setup, in `Agent::ALL` order.
+    pub agents: Vec<(Agent, AgentStatus)>,
+    pub agent_note: Option<(Agent, bool, String)>,
     pub monitors: usize,
     /// Artwork of what is playing now (for the wizard's notch illustration).
     pub cover: Option<ImageData>,
@@ -229,6 +233,8 @@ impl Shared {
             mic: Mic::new(),
             hook: claude_hook::status(),
             hook_note: None,
+            agents: agent_statuses(),
+            agent_note: None,
             monitors: monitor_count(),
             cover: None,
             cover_job: None,
@@ -250,6 +256,7 @@ impl Shared {
         }
         self.monitors = monitor_count();
         self.hook = claude_hook::status();
+        self.agents = agent_statuses();
     }
 
     /// Persist one value (the caller already updated `self.cfg`).
@@ -425,4 +432,8 @@ fn service_for(var: &str) -> Option<&'static str> {
 fn monitor_count() -> usize {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
     unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1) as usize
+}
+
+pub fn agent_statuses() -> Vec<(Agent, AgentStatus)> {
+    Agent::ALL.into_iter().map(|a| (a, a.status())).collect()
 }

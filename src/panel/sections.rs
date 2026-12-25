@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::config::{self, Hotkeys, Modules, PROVIDERS};
 use crate::gfx::TextStyle;
+use crate::setup::agent_hooks::AgentStatus;
 use crate::setup::claude_hook::{self, HookStatus};
 use crate::setup::keycheck::Check;
 use crate::sys::{self, state};
@@ -531,6 +532,7 @@ pub const SECTIONS: &[Section] = &[
     Section { id: "osd", title: "Volume & Brightness", glyph: glyph::VOLUME },
     Section { id: "bluetooth", title: "Bluetooth", glyph: glyph::BLUETOOTH },
     Section { id: "claude", title: "Claude Code", glyph: glyph::CODE },
+    Section { id: "agents", title: "Codex & OpenCode", glyph: glyph::CODE },
     Section { id: "about", title: "About", glyph: glyph::HELP },
 ];
 
@@ -561,6 +563,7 @@ pub fn draw(id: &str, cx: &mut Ctx, sh: &mut Shared, sc: &mut Scratch, l: &mut L
         "osd" => osd(cx, sh, l),
         "bluetooth" => bluetooth(cx, sh, l),
         "claude" => claude(cx, sh, l, true),
+        "agents" => agents(cx, sh, l),
         _ => about(cx, sh, sc, l),
     }
 }
@@ -1659,6 +1662,84 @@ pub fn claude(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay, with_heading: bool) {
             }
             l.y += 30.0;
         }
+    }
+}
+
+fn agents(cx: &mut Ctx, sh: &mut Shared, l: &mut Lay) {
+    heading(
+        cx,
+        l,
+        "Codex & OpenCode",
+        "A peek when Codex or OpenCode finishes or needs you, like the Claude Code one. Click it to jump back to the terminal. Codex gets two hooks in ~/.codex/hooks.json (a backup is written first); OpenCode gets a small plugin file. Nothing else is changed.",
+    );
+    for i in 0..sh.agents.len() {
+        let (agent, status) = sh.agents[i].clone();
+        let (g, c, msg) = match &status {
+            AgentStatus::Installed => (glyph::CHECK, palette::GREEN, format!("{} is set up.", agent.name())),
+            AgentStatus::NeedsUpdate => {
+                (glyph::WARNING, palette::ORANGE, format!("{} is set up for an older copy. Update it.", agent.name()))
+            }
+            AgentStatus::NotInstalled => (glyph::INFO, palette::TEXT_DIM, format!("{}: not set up yet.", agent.name())),
+            AgentStatus::NotFound => {
+                (glyph::INFO, palette::TEXT_DIM, format!("{} doesn't seem to be installed.", agent.name()))
+            }
+            AgentStatus::Modified => (
+                glyph::WARNING,
+                palette::ORANGE,
+                format!("{}: the plugin file was edited by hand, so it is left alone.", agent.name()),
+            ),
+            AgentStatus::Error(e) => (glyph::ERROR, palette::RED, format!("{}: {e}", agent.name())),
+        };
+        let r = l.take(64.0);
+        cx.p.fill_rounded(r, 10.0, Color::white(0.045));
+        status_line(cx, r.x + 18.0, r.cy() - 10.0, r.w - 300.0, g, c, &msg);
+        let b1 = Rect::new(r.right() - 16.0 - 130.0, r.cy() - 16.0, 130.0, 32.0);
+        let id = agent.id();
+        let mut changed = false;
+        match status {
+            AgentStatus::Installed | AgentStatus::Modified => {
+                if cx.button(&format!("ag.{id}.remove"), b1, "Remove", Btn::Danger, status == AgentStatus::Installed) {
+                    sh.agent_note = Some(match agent.uninstall() {
+                        Ok(()) => (agent, true, "Removed.".into()),
+                        Err(e) => (agent, false, e),
+                    });
+                    changed = true;
+                }
+            }
+            _ => {
+                let label = if status == AgentStatus::NeedsUpdate { "Update" } else { "Set up" };
+                let can = matches!(status, AgentStatus::NotInstalled | AgentStatus::NeedsUpdate);
+                if cx.button(&format!("ag.{id}.install"), b1, label, Btn::Primary, can) {
+                    sh.agent_note = Some(match agent.install() {
+                        Ok(n) => (agent, true, n),
+                        Err(e) => (agent, false, e),
+                    });
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            sh.agents[i].1 = agent.status();
+        }
+        if let Some((_, ok, n)) = sh.agent_note.clone().filter(|n| n.0 == agent) {
+            l.y += status_line(
+                cx,
+                l.x + 18.0,
+                l.y,
+                l.w - 36.0,
+                if ok { glyph::CHECK } else { glyph::ERROR },
+                if ok { palette::GREEN } else { palette::RED },
+                &n,
+            );
+        }
+        if let Some(p) = agent.file().filter(|p| p.exists()) {
+            let label = format!("Open {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            if cx.link(&format!("ag.{id}.open"), l.x + 2.0, l.y + 4.0, &label) {
+                sys::shell_open(&p.to_string_lossy());
+            }
+            l.y += 30.0;
+        }
+        l.y += 8.0;
     }
 }
 

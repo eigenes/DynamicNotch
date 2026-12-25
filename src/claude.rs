@@ -11,6 +11,9 @@
 //! The hook process never starts the notch (a hook has to return quickly),
 //! skips the peek while you are looking at the window Claude runs in, and
 //! passes that window along so clicking the peek brings it to the front.
+//!
+//! `dynamic-notch agent <codex|opencode> [event] [message]` does the same for
+//! Codex hooks and the OpenCode plugin (setup/agent_hooks.rs installs both).
 
 use std::io::Read;
 
@@ -50,6 +53,41 @@ pub fn run(args: &[String]) {
     }
     let hwnd = target.map_or(0, |h| h.0 as isize);
     ipc::send_to_running(&["claude".into(), event, project, message, hwnd.to_string()]);
+}
+
+/// `dynamic-notch agent <agent> [event] [message] [--always]`, from a Codex
+/// hook (JSON on stdin) or the OpenCode plugin (event and message as
+/// arguments). Forwarded as `agent <agent> <event> <project> <message> <hwnd>`.
+pub fn run_agent(args: &[String]) {
+    let always = args.iter().any(|a| a == "--always");
+    let pos: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(String::as_str).collect();
+    let Some(agent) = pos.first().map(|s| s.to_ascii_lowercase()) else { return };
+    let payload = read_payload().unwrap_or(Value::Null);
+    let field = |k: &str| payload.get(k).and_then(Value::as_str).map(str::to_string);
+    let event = pos.get(1).map(|s| s.to_string()).or_else(|| field("hook_event_name")).unwrap_or_else(|| "stop".into());
+    if agent == "codex" && event.eq_ignore_ascii_case("stop") {
+        // Codex wants JSON from a Stop hook; `{}` means "carry on"
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(b"{}");
+        let _ = std::io::stdout().flush();
+    }
+    let message = pos.get(2).map(|s| s.to_string()).or_else(|| agent_message(&payload)).unwrap_or_default();
+    let cwd = field("cwd").or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
+    let project = cwd.as_deref().map(folder_name).unwrap_or_default();
+
+    let target = unsafe { claude_window() };
+    if !always && target.is_some_and(|t| unsafe { is_foreground(t) }) {
+        return;
+    }
+    let hwnd = target.map_or(0, |h| h.0 as isize);
+    ipc::send_to_running(&["agent".into(), agent, event, project, message, hwnd.to_string()]);
+}
+
+/// What a Codex PermissionRequest is about: the tool's own description, or
+/// the tool's name.
+fn agent_message(payload: &Value) -> Option<String> {
+    let s = |p: &str| payload.pointer(p).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    s("/tool_input/description").or_else(|| s("/tool_name")).map(|m| m.chars().take(200).collect())
 }
 
 /// Hook payload on stdin. Only read when stdin is a pipe or file, so running
@@ -151,12 +189,21 @@ fn main_window(pid: u32) -> Option<HWND> {
 
 #[cfg(test)]
 mod tests {
-    use super::folder_name;
+    use super::{agent_message, folder_name};
 
     #[test]
     fn project_names() {
         assert_eq!(folder_name(r"C:\Users\me\Documents\Tools\DynamicNotch"), "DynamicNotch");
         assert_eq!(folder_name("/home/me/app/"), "app");
         assert_eq!(folder_name("app"), "app");
+    }
+
+    #[test]
+    fn codex_permission_message() {
+        let p = serde_json::json!({ "tool_name": "Bash", "tool_input": { "description": "Run the tests", "command": "x" } });
+        assert_eq!(agent_message(&p).as_deref(), Some("Run the tests"));
+        let p = serde_json::json!({ "tool_name": "Bash", "tool_input": { "description": null } });
+        assert_eq!(agent_message(&p).as_deref(), Some("Bash"));
+        assert_eq!(agent_message(&serde_json::Value::Null), None);
     }
 }

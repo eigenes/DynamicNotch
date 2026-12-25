@@ -1353,6 +1353,11 @@ impl App {
                 self.push_peek(Peek::new(Icon::Bell, palette::BLUE, title, body).duration_ms(4500));
             }
             "claude" => self.push_peek(claude_peek(&rest)),
+            "agent" => {
+                if let Some(p) = agent_peek(&rest) {
+                    self.push_peek(p);
+                }
+            }
             "settings" | "preferences" => panel::open(Open::Settings(rest.first().and_then(|s| settings_section(s)))),
             "setup" => panel::open(Open::Setup(SetupKind::Rerun)),
             "quit" | "exit" => self.quit(),
@@ -2542,6 +2547,39 @@ fn claude_peek(args: &[String]) -> Peek {
     peek.key("claude").focus(hwnd)
 }
 
+/// Banner for `dynamic-notch agent <agent> <event> <project> <message> <hwnd>`
+/// (Codex hooks and the OpenCode plugin, see claude.rs). Same symbols as the
+/// Claude Code peek; each agent has its own accent and peek key.
+fn agent_peek(args: &[String]) -> Option<Peek> {
+    let arg = |i: usize| args.get(i).map(|s| s.trim()).unwrap_or("");
+    let (name, key, accent) = match arg(0).to_ascii_lowercase().as_str() {
+        "codex" => ("Codex", "agent.codex", palette::TEAL),
+        "opencode" => ("OpenCode", "agent.opencode", palette::PURPLE),
+        _ => return None,
+    };
+    let (event, project, message) = (arg(1).to_ascii_lowercase(), arg(2), arg(3));
+    let hwnd = arg(4).parse::<isize>().unwrap_or(0);
+    let join = |a: &str, b: &str| match (a.is_empty(), b.is_empty()) {
+        (false, false) => format!("{a} · {b}"),
+        _ => format!("{a}{b}"),
+    };
+    let peek = match event.as_str() {
+        "permissionrequest" | "attention" | "notification" | "permission" => {
+            let msg = if message.is_empty() { "Waiting for your approval" } else { message };
+            Peek::new(Icon::Bell, accent, format!("{name} needs you"), join(project, msg)).duration_ms(7000)
+        }
+        "error" => {
+            let msg = if message.is_empty() { "Something went wrong" } else { message };
+            Peek::new(Icon::Info, palette::RED, format!("{name} stopped"), join(project, msg)).duration_ms(6000)
+        }
+        _ => {
+            let sub = if project.is_empty() { "Ready for your next message".to_string() } else { project.to_string() };
+            Peek::new(Icon::Sparkle, accent, format!("{name} finished"), sub).duration_ms(4500)
+        }
+    };
+    Some(peek.key(key).focus(hwnd))
+}
+
 /// Map an IPC page name onto a static module id.
 fn leak_page(p: &str) -> ModuleId {
     match p {
@@ -2612,6 +2650,7 @@ const SETTINGS_SECTIONS: &[&str] = &[
     "osd",
     "bluetooth",
     "claude",
+    "agents",
     "about",
 ];
 
