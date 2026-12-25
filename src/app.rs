@@ -1327,6 +1327,9 @@ impl App {
             Action::Dictate => {
                 self.broadcast(SystemEvent::Command { verb: "dictate".into(), args: vec!["hotkey".into()] })
             }
+            Action::PasteLast => {
+                self.broadcast(SystemEvent::Command { verb: "dictate".into(), args: vec!["paste-last".into()] })
+            }
         }
     }
 
@@ -2678,9 +2681,10 @@ fn setup_due(first_run: bool, seen: u32, cfg: &config::Config, has_key: impl Fn(
         return SetupDue::Nothing;
     }
     let m = &cfg.modules;
-    // A custom endpoint may need no key at all: only dictation's key counts then.
+    // A custom endpoint may need no key at all: only the other module's key counts then.
     let ai_key = cfg.ai.provider().id != "custom" && has_key(cfg.ai.key_var());
-    if (m.ai || m.voice) && !ai_key && !has_key(config::GROQ_KEY_VAR) {
+    let voice_key = cfg.voice.provider().id != "custom" && has_key(cfg.voice.key_var());
+    if (m.ai || m.voice) && !ai_key && !voice_key {
         SetupDue::Open(SetupKind::Update)
     } else {
         SetupDue::MarkDone

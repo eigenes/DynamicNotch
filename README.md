@@ -101,7 +101,8 @@ The notch tells you when a new version is out: a peek once per release, and **Up
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> | Open or close the notch |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> | Ask AI |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Dictate: tap to start and stop, or hold to talk |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Dictate: tap to start and stop, or hold to talk. <kbd>Esc</kbd> cancels |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Type the last dictation again |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> | Timer |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> | Clipboard history |
 | Volume keys | Volume peek instead of the Windows flyout |
@@ -131,6 +132,7 @@ scale = 1.0
 toggle = "Ctrl+Alt+N"
 ai = "Ctrl+Alt+Space"
 dictate = "Ctrl+Alt+D"
+paste_last = "Ctrl+Alt+Shift+D"
 
 [modules]
 bluetooth = true           # every module can be switched off here
@@ -152,7 +154,9 @@ Ask AI and dictation are optional; everything else works without a key. The easi
 | Ask AI | Anthropic | `ANTHROPIC_API_KEY` | [platform.claude.com](https://platform.claude.com/settings/keys) |
 | Ask AI | OpenAI | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
 | Ask AI | Any OpenAI-compatible endpoint | `CUSTOM_AI_API_KEY` (optional) | Ollama, LM Studio, … |
-| Dictation | Groq Whisper | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
+| Dictation | Groq Whisper (default, free tier) | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
+| Dictation | OpenAI (gpt-4o-mini-transcribe, …) | `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com/api-keys) |
+| Dictation | Any OpenAI-compatible speech server, e.g. a local Whisper | `CUSTOM_STT_API_KEY` (optional) | Speaches, LocalAI, … |
 
 You can still provide keys the old way, as environment variables or in a `.env` file (copy `.env.example`). These take priority over a key saved in settings, and settings tells you when one is in use. The notch looks for a key in this order:
 
@@ -220,7 +224,7 @@ Dynamic Notch is written in Rust directly on the Windows compositor. Nothing is 
 - No telemetry, no accounts.
 - Once a day the notch asks GitHub whether a newer release exists: one anonymous request to `api.github.com`, with no identifier other than the app version in the user agent. Nothing is downloaded or installed; the peek only opens the release page. Turn it off under **Settings → Modules**, in the tray's Modules menu, or with `updates = false` under `[modules]`.
 - Clipboard history is kept in memory only and cleared when you quit. Content that password managers mark as sensitive is never read.
-- Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq.
+- Data leaves your PC only when you use AI or dictation: your prompt goes to Google's Gemini API (on the free tier, Google may use prompts to improve its products), and your recording (plus the optional clean-up pass) goes to Groq, or to the dictation provider you picked (OpenAI, or your own server, in which case it stays on your network).
 - API keys are never written to the config or the log. Keys added in settings are stored encrypted in the Windows Credential Manager. Testing a key sends one request to that provider and nothing else.
 
 ## Building from source

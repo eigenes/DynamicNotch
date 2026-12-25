@@ -1,14 +1,15 @@
 //! Voice dictation: speak, and the text lands in the app you are typing in.
 //!
 //! Flow: hotkey (Ctrl+Alt+D) → record the default microphone (WASAPI,
-//! 16 kHz mono) with a live level meter in the notch → Groq Whisper
-//! transcription → optional LLM clean-up → paste into the window that was
+//! 16 kHz mono) with a live level meter in the notch → speech-to-text
+//! (Groq Whisper by default) → optional LLM clean-up → paste into the window that was
 //! focused when you started (the text also stays on the clipboard).
 //!
 //! The hotkey works two ways: tap it to start and tap again to stop, or hold
-//! it while talking and let go to finish. The Groq API key is saved in
-//! Settings → Dictation (Windows Credential Manager); GROQ_API_KEY in the
-//! environment or a git-ignored `.env` file also works. It is looked up each
+//! it while talking and let go to finish. Speech goes to the provider picked
+//! in Settings → Dictation (Groq by default, OpenAI or a custom server); its
+//! key is saved there (Windows Credential Manager), and GROQ_API_KEY (etc.) in
+//! the environment or a git-ignored `.env` file also works. It is looked up each
 //! time, and never stored in config.toml.
 
 use std::any::Any;
@@ -19,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_NOREPEAT, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
 
@@ -29,7 +31,7 @@ use crate::bus::Bus;
 use crate::config::VoiceCfg;
 use crate::gfx::{Icon, TextStyle};
 use crate::hotkeys;
-use crate::sys::{audio, clip, dotenv, stt};
+use crate::sys::{audio, clip, stt};
 use crate::ui::{ButtonStyle, Ui};
 use crate::util::{one_line, palette, truncate_chars, Color, Rect, SendHwnd};
 
@@ -45,6 +47,8 @@ const HISTORY: usize = 20;
 const ROW_H: f32 = 38.0;
 const MAX_ROWS: usize = 5;
 const REC_COLOR: Color = palette::RED;
+/// Hotkey id for Esc, held only while recording or transcribing.
+const ESC_ID: i32 = 0x4F10;
 
 enum VoiceMsg {
     Level(u64, f32),
@@ -84,6 +88,8 @@ pub struct Voice {
     error: Option<(&'static str, String)>,
     dictate_vk: u16,
     hotkey: String,
+    /// Esc is registered (see [`Voice::sync_esc`]).
+    esc: bool,
     cfg: VoiceCfg,
     hwnd: SendHwnd,
     bus: Option<Bus>,
@@ -105,6 +111,7 @@ impl Voice {
             error: None,
             dictate_vk: 0,
             hotkey: String::new(),
+            esc: false,
             cfg: VoiceCfg::default(),
             hwnd: SendHwnd(0),
             bus: None,
@@ -120,23 +127,61 @@ impl Voice {
     fn set_phase(&mut self, p: Phase) {
         self.phase = p;
         self.phase_at = Instant::now();
+        self.sync_esc();
+    }
+
+    /// Esc cancels a dictation. It is taken from other apps only while one
+    /// is recording or transcribing, and given back as soon as it ends.
+    fn sync_esc(&mut self) {
+        let want = self.phase != Phase::Idle && self.hwnd.0 != 0;
+        if want == self.esc {
+            return;
+        }
+        let hwnd = self.hwnd.hwnd();
+        if want {
+            match unsafe { RegisterHotKey(Some(hwnd), ESC_ID, MOD_NOREPEAT, VK_ESCAPE.0 as u32) } {
+                Ok(()) => self.esc = true,
+                Err(e) => crate::log!("voice: Esc is taken by another app: {e}"),
+            }
+        } else {
+            let _ = unsafe { UnregisterHotKey(Some(hwnd), ESC_ID) };
+            self.esc = false;
+        }
+    }
+
+    /// Type the last dictation again into the focused app.
+    fn paste_last(&mut self, cx: &mut Cx) {
+        let Some(text) = self.history.first().map(|e| e.text.clone()) else {
+            cx.fx.peek(
+                Peek::new(Icon::Mic, palette::TEXT_DIM, "Nothing dictated yet", "").key("voice").duration_ms(1800),
+            );
+            return;
+        };
+        let fg = unsafe { GetForegroundWindow() };
+        let target = if fg == self.hwnd.hwnd() { 0 } else { fg.0 as isize };
+        let (color, title) = if self.deliver(&text, target, true) {
+            (palette::GREEN, "Pasted again")
+        } else {
+            (palette::RED, "Couldn't use the clipboard")
+        };
+        cx.fx.peek(
+            Peek::new(Icon::Mic, color, title, truncate_chars(&one_line(&text), 120))
+                .key("voice")
+                .duration_ms(2000)
+                .page(ID),
+        );
     }
 
     fn start(&mut self, cx: &mut Cx, from_hotkey: bool) {
         if self.phase != Phase::Idle {
             return;
         }
-        if dotenv::get(stt::KEY_VAR).is_none() {
+        if let Some(missing) = self.cfg.missing() {
             cx.fx.peek(
-                Peek::new(
-                    Icon::Mic,
-                    palette::ORANGE,
-                    "Dictation needs a Groq API key",
-                    "Add it in Settings → Dictation".to_string(),
-                )
-                .key("voice")
-                .duration_ms(5000)
-                .page(ID),
+                Peek::new(Icon::Mic, palette::ORANGE, &missing, "Set it up in Settings → Dictation".to_string())
+                    .key("voice")
+                    .duration_ms(5000)
+                    .page(ID),
             );
             return;
         }
@@ -189,7 +234,7 @@ impl Voice {
     }
 
     fn transcribe(&mut self, samples: Vec<i16>) {
-        let (Some(bus), Some(key)) = (self.bus.clone(), dotenv::get(stt::KEY_VAR)) else { return };
+        let (Some(bus), Some(key)) = (self.bus.clone(), self.cfg.key()) else { return };
         let cfg = self.cfg.clone();
         let gen = self.gen;
         self.set_phase(Phase::Transcribing);
@@ -235,13 +280,15 @@ impl Voice {
             Phase::Recording => {
                 let hint =
                     if self.pressed_at.is_some() { "Release to finish" } else { "Press again or click to finish" };
-                (format!("Listening  {}", fmt_secs(self.started_at.elapsed())), format!("{hint} · {hk}"))
+                let sub = format!("{hint} · {hk} · Esc cancels");
+                (format!("Listening  {}", fmt_secs(self.started_at.elapsed())), sub)
             }
             Phase::Transcribing => ("Transcribing…".into(), self.cfg.model.clone()),
             Phase::Idle => match &self.error {
                 Some((title, e)) => (title.to_string(), e.clone()),
-                None if dotenv::get(stt::KEY_VAR).is_none() => {
-                    ("Dictation".into(), "Add a Groq API key in Settings → Dictation to enable it".to_string())
+                None if self.cfg.missing().is_some() => {
+                    let m = self.cfg.missing().unwrap_or_default();
+                    ("Dictation".into(), format!("{m}: set it up in Settings → Dictation"))
                 }
                 None => ("Dictation".into(), format!("Tap {hk} to start and stop, or hold it while you talk")),
             },
@@ -403,12 +450,21 @@ impl Module for Voice {
                     Some("start") => self.start(cx, false),
                     Some("stop") => self.finish(),
                     Some("cancel") => self.cancel(),
+                    Some("paste-last") => self.paste_last(cx),
                     from => match self.phase {
                         Phase::Idle => self.start(cx, from == Some("hotkey")),
                         Phase::Recording => self.finish(),
                         Phase::Transcribing => {}
                     },
                 }
+                cx.fx.redraw = true;
+            }
+            SystemEvent::Hotkey(id) if *id == ESC_ID && self.phase != Phase::Idle => {
+                self.cancel();
+                crate::log!("voice: cancelled with Esc");
+                cx.fx.peek(
+                    Peek::new(Icon::Mic, palette::TEXT_DIM, "Dictation cancelled", "").key("voice").duration_ms(1400),
+                );
                 cx.fx.redraw = true;
             }
             SystemEvent::RawKey { vk, down: false } if *vk == self.dictate_vk && self.phase == Phase::Recording => {

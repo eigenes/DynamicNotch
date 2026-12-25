@@ -111,6 +111,8 @@ pub struct Hotkeys {
     pub play_pause: String,
     /// Voice dictation: tap to start/stop, or hold to talk and release to finish.
     pub dictate: String,
+    /// Type the last dictation again into the focused app.
+    pub paste_last: String,
 }
 
 impl Default for Hotkeys {
@@ -122,6 +124,7 @@ impl Default for Hotkeys {
             clipboard: "Ctrl+Alt+V".into(),
             play_pause: String::new(),
             dictate: "Ctrl+Alt+D".into(),
+            paste_last: "Ctrl+Alt+Shift+D".into(),
         }
     }
 }
@@ -289,8 +292,102 @@ pub const ANTHROPIC_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 pub const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 /// Key for a custom endpoint (optional: local servers usually need none).
 pub const CUSTOM_KEY_VAR: &str = "CUSTOM_AI_API_KEY";
-/// Dictation (Groq Whisper).
+/// Dictation with Groq (the default speech provider).
 pub const GROQ_KEY_VAR: &str = "GROQ_API_KEY";
+/// Key for a custom speech-to-text server (optional: local servers usually need none).
+pub const CUSTOM_STT_KEY_VAR: &str = "CUSTOM_STT_API_KEY";
+
+/// A speech-to-text provider for dictation. All of them speak the OpenAI
+/// audio API: `POST <endpoint>/audio/transcriptions` and, for the clean-up
+/// pass, `POST <endpoint>/chat/completions`.
+pub struct SttProvider {
+    /// Stored in `voice.provider`.
+    pub id: &'static str,
+    /// Key check and model list id (see `setup::keycheck`); distinct from
+    /// the Ask AI ids so a shared key does not mix chat and speech models.
+    pub service: &'static str,
+    pub name: &'static str,
+    /// API base URL ("" for custom).
+    pub endpoint: &'static str,
+    pub key_var: &'static str,
+    pub default_model: &'static str,
+    pub models: &'static [&'static str],
+    /// Default clean-up model ("" = no clean-up until one is chosen).
+    pub cleanup_model: &'static str,
+    pub cleanup_models: &'static [&'static str],
+    pub key_url: &'static str,
+    pub blurb: &'static str,
+}
+
+pub const STT_PROVIDERS: &[SttProvider] = &[
+    SttProvider {
+        id: "groq",
+        service: "groq",
+        name: "Groq",
+        endpoint: "https://api.groq.com/openai/v1",
+        key_var: GROQ_KEY_VAR,
+        default_model: "whisper-large-v3-turbo",
+        models: &["whisper-large-v3-turbo", "whisper-large-v3"],
+        cleanup_model: "llama-3.1-8b-instant",
+        cleanup_models: &["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
+        key_url: "https://console.groq.com/keys",
+        blurb: "Whisper on Groq: very fast, with a free tier.",
+    },
+    SttProvider {
+        id: "openai",
+        service: "stt-openai",
+        name: "OpenAI",
+        endpoint: "https://api.openai.com/v1",
+        key_var: OPENAI_KEY_VAR,
+        default_model: "gpt-4o-mini-transcribe",
+        models: &["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
+        cleanup_model: "gpt-6-luna",
+        cleanup_models: &["gpt-6-luna", "gpt-6.1-terra"],
+        key_url: "https://platform.openai.com/api-keys",
+        blurb: "OpenAI's transcription models. Pay as you go; shares the Ask AI OpenAI key.",
+    },
+    SttProvider {
+        id: "custom",
+        service: "stt-custom",
+        name: "Custom",
+        endpoint: "",
+        key_var: CUSTOM_STT_KEY_VAR,
+        default_model: "",
+        models: &[],
+        cleanup_model: "",
+        cleanup_models: &[],
+        key_url: "",
+        blurb: "Any OpenAI-compatible speech server, e.g. a local Whisper (Speaches, LocalAI) for offline dictation.",
+    },
+];
+
+pub fn stt_provider(id: &str) -> &'static SttProvider {
+    STT_PROVIDERS.iter().find(|p| p.id == id).unwrap_or(&STT_PROVIDERS[0])
+}
+
+/// The speech provider behind a key-check service id ("groq", "stt-openai", ...).
+pub fn stt_by_service(service: &str) -> Option<&'static SttProvider> {
+    STT_PROVIDERS.iter().find(|p| p.service == service)
+}
+
+/// "a Groq", "an OpenAI".
+fn a_name(name: &str) -> String {
+    let article = if name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
+    format!("{article} {name}")
+}
+
+/// Which speech provider an API base URL belongs to. Empty means Groq, the
+/// default; an unknown URL is a custom server.
+pub fn infer_stt_provider(endpoint: &str) -> &'static str {
+    let e = endpoint.trim().to_ascii_lowercase();
+    if e.is_empty() || e.contains("api.groq.com") {
+        "groq"
+    } else if e.contains("api.openai.com") {
+        "openai"
+    } else {
+        "custom"
+    }
+}
 
 /// A built-in Ask AI provider.
 pub struct Provider {
@@ -473,10 +570,15 @@ impl Default for PortsCfg {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceCfg {
-    /// Groq speech-to-text model. The API key is never stored here: it is read
-    /// from GROQ_API_KEY (Settings → Dictation, the environment or a `.env` file).
+    /// "groq" (default), "openai" or "custom", see [`STT_PROVIDERS`].
+    /// Empty = inferred from `endpoint`.
+    pub provider: String,
+    /// Speech-to-text model. The API key is never stored here: it is read from
+    /// the provider's variable, e.g. GROQ_API_KEY (Settings → Dictation, the
+    /// environment or a `.env` file), see [`VoiceCfg::key_var`].
     pub model: String,
-    /// OpenAI-compatible API base URL.
+    /// OpenAI-compatible API base URL. Only used by the "custom" provider;
+    /// the presets bring their own (see [`VoiceCfg::endpoint`]).
     pub endpoint: String,
     /// "" = detect automatically, or an ISO code like "en" / "de".
     pub language: String,
@@ -495,6 +597,8 @@ pub struct VoiceCfg {
 impl Default for VoiceCfg {
     fn default() -> Self {
         Self {
+            // empty: an old file without `provider` is placed by its endpoint
+            provider: String::new(),
             model: "whisper-large-v3-turbo".into(),
             endpoint: "https://api.groq.com/openai/v1".into(),
             language: String::new(),
@@ -504,6 +608,71 @@ impl Default for VoiceCfg {
             auto_paste: true,
             max_seconds: 300,
         }
+    }
+}
+
+impl VoiceCfg {
+    pub fn provider(&self) -> &'static SttProvider {
+        if self.provider.is_empty() {
+            stt_provider(infer_stt_provider(&self.endpoint))
+        } else {
+            stt_provider(&self.provider)
+        }
+    }
+
+    /// The API base URL actually used, without a trailing slash.
+    pub fn endpoint(&self) -> &str {
+        let p = self.provider();
+        let e = if p.id == "custom" { self.endpoint.trim() } else { p.endpoint };
+        e.trim_end_matches('/')
+    }
+
+    pub fn key_var(&self) -> &'static str {
+        self.provider().key_var
+    }
+
+    /// The key to send: `None` when one is needed but missing. A custom
+    /// server may run without one (`Some("")`).
+    pub fn key(&self) -> Option<String> {
+        match crate::sys::dotenv::get(self.key_var()) {
+            Some(k) => Some(k),
+            None if self.provider().id == "custom" => Some(String::new()),
+            None => None,
+        }
+    }
+
+    /// What still has to be set up before dictation can work, as a short
+    /// headline: `None` when it is ready.
+    pub fn missing(&self) -> Option<String> {
+        let p = self.provider();
+        if p.id == "custom" {
+            if self.endpoint().is_empty() {
+                return Some("Dictation needs a speech server address".into());
+            }
+            if self.model.trim().is_empty() {
+                return Some("Dictation needs a speech model".into());
+            }
+            return None;
+        }
+        self.key().is_none().then(|| format!("Dictation needs {} API key", a_name(p.name)))
+    }
+
+    /// Point at another provider, with its endpoint and default models.
+    pub fn switch_provider(&mut self, id: &str) {
+        let p = stt_provider(id);
+        self.provider = p.id.to_string();
+        if p.id != "custom" {
+            self.endpoint = p.endpoint.to_string();
+        } else if STT_PROVIDERS
+            .iter()
+            .any(|q| !q.endpoint.is_empty() && self.endpoint.trim_end_matches('/') == q.endpoint)
+        {
+            // a preset's URL is not "your server": ask for one instead of
+            // sending audio there without that provider's key
+            self.endpoint.clear();
+        }
+        self.model = p.default_model.to_string();
+        self.cleanup_model = p.cleanup_model.to_string();
     }
 }
 
@@ -727,6 +896,9 @@ impl Config {
         if !PROVIDERS.iter().any(|p| p.id == self.ai.provider) {
             self.ai.provider = infer_provider(&self.ai.endpoint).to_string();
         }
+        if !STT_PROVIDERS.iter().any(|p| p.id == self.voice.provider) {
+            self.voice.provider = infer_stt_provider(&self.voice.endpoint).to_string();
+        }
         if !matches!(self.layout.home_large.as_str(), "media" | "clock") {
             self.layout.home_large = "media".into();
         }
@@ -772,8 +944,10 @@ ai = "Ctrl+Alt+Space"
 timer = "Ctrl+Alt+T"
 clipboard = "Ctrl+Alt+V"
 play_pause = ""
-# Voice dictation: tap to start/stop, or hold to talk and release to finish.
+# Voice dictation: tap to start/stop, or hold to talk and release to finish. Esc cancels.
 dictate = "Ctrl+Alt+D"
+# Type the last dictation again into the focused app.
+paste_last = "Ctrl+Alt+Shift+D"
 
 [modules]
 media = true
@@ -837,9 +1011,12 @@ max_tokens = 4096
 system_prompt = "You are a quick assistant living in a small desktop notch. Answer concisely: prefer a few short sentences or a compact list. Plain text, no markdown headings."
 
 [voice]
-# Speech to text with Groq. The API key is NOT stored here: add it in Settings -> Dictation,
-# or set GROQ_API_KEY=gsk_... in the environment or a .env file.
-# Get one at https://console.groq.com/keys
+# Speech to text: "groq" (default), "openai" or "custom" (any OpenAI-compatible speech server,
+# e.g. a local Whisper; uses endpoint below). Easiest to change in Settings -> Dictation.
+# The API key is NOT stored here: add it in Settings -> Dictation, or set GROQ_API_KEY=gsk_...
+# (OPENAI_API_KEY, CUSTOM_STT_API_KEY) in the environment or a .env file.
+# Get a Groq key at https://console.groq.com/keys
+provider = "groq"
 model = "whisper-large-v3-turbo"
 endpoint = "https://api.groq.com/openai/v1"
 # "" = detect the language automatically, or e.g. "en", "de"
@@ -914,6 +1091,7 @@ mod tests {
         assert_eq!(c.ai.model, d.ai.model);
         assert_eq!(c.timer.presets_min, d.timer.presets_min);
         assert_eq!(c.hotkeys.dictate, d.hotkeys.dictate);
+        assert_eq!(c.hotkeys.paste_last, d.hotkeys.paste_last);
         assert_eq!(c.voice.model, d.voice.model);
         assert_eq!(c.voice.cleanup, d.voice.cleanup);
         assert_eq!(c.locks.caps, d.locks.caps);
@@ -1036,11 +1214,48 @@ mod tests {
     fn uninstaller_knows_every_saved_key() {
         let iss = include_str!("../installer/dynamic-notch.iss");
         let mut vars: Vec<&str> = PROVIDERS.iter().map(|p| p.key_var).collect();
-        vars.extend([CUSTOM_KEY_VAR, GROQ_KEY_VAR]);
+        vars.push(CUSTOM_KEY_VAR);
+        vars.extend(STT_PROVIDERS.iter().map(|p| p.key_var));
         for var in vars {
             let target = format!("'DynamicNotch/{var}'");
             assert!(iss.contains(&target), "the uninstaller does not remove {target}; add it to RemoveSavedKeys");
         }
+    }
+
+    #[test]
+    fn voice_providers() {
+        // an old file without `provider` stays on Groq
+        let c: Config = toml::from_str("[voice]\nendpoint = \"https://api.groq.com/openai/v1\"\n").unwrap();
+        let v = c.sanitized().voice;
+        assert_eq!(v.provider, "groq");
+        assert_eq!(v.key_var(), GROQ_KEY_VAR);
+        // a self-hosted endpoint is a custom server
+        let c: Config = toml::from_str("[voice]\nendpoint = \"http://localhost:8000/v1/\"\n").unwrap();
+        let v = c.sanitized().voice;
+        assert_eq!(v.provider, "custom");
+        assert_eq!(v.endpoint(), "http://localhost:8000/v1");
+        // switching resets both models to the provider's defaults
+        let mut v = VoiceCfg::default();
+        v.switch_provider("openai");
+        assert_eq!(v.endpoint(), "https://api.openai.com/v1");
+        assert_eq!((v.model.as_str(), v.cleanup_model.as_str()), ("gpt-4o-mini-transcribe", "gpt-6-luna"));
+        assert_eq!(v.key_var(), OPENAI_KEY_VAR);
+        v.switch_provider("groq");
+        assert_eq!((v.model.as_str(), v.cleanup_model.as_str()), ("whisper-large-v3-turbo", "llama-3.1-8b-instant"));
+        assert_eq!(v.endpoint(), "https://api.groq.com/openai/v1");
+        // custom never inherits a preset URL: it asks for a server instead
+        v.switch_provider("custom");
+        assert_eq!(v.endpoint(), "");
+        assert_eq!(v.missing().as_deref(), Some("Dictation needs a speech server address"));
+        // a config.toml from before providers gets the key added, and keeps it
+        let old = DEFAULT_TEMPLATE.replace("provider = \"groq\"\n", "");
+        let out = replace_value(&old, "voice", "provider", "\"custom\"");
+        let out = replace_value(&out, "voice", "endpoint", "\"http://localhost:8000/v1\"");
+        let c: Config = toml::from_str(&out).unwrap();
+        assert_eq!(c.sanitized().voice.provider().id, "custom");
+        // the default config names the provider
+        let c: Config = toml::from_str(DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(c.voice.provider, "groq");
     }
 
     #[test]

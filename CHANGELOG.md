@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Dictation providers.** Settings → Dictation has a provider picker: Groq (still the default), OpenAI (gpt-4o-mini-transcribe and friends, using the same key as Ask AI's OpenAI) or any OpenAI-compatible speech server, such as a local Whisper for offline dictation (key optional). Switching resets the speech and clean-up models to that provider's defaults. Existing configs stay on Groq; in `config.toml` it is `provider` under `[voice]`.
+- **Esc cancels a dictation** while it records or transcribes. Esc is only taken from other apps for that long.
+- **Paste last dictation** with Ctrl+Alt+Shift+D (`paste_last` under `[hotkeys]`, or Settings → Shortcuts): types your last dictation again into the focused app.
+- **The visualizer follows the music.** The bars in the closed notch now move with what you hear: bass, low mids, mids and highs. It listens to the speakers, never the microphone, and only while music plays and the notch is closed. Quiet tracks are evened out so the bars still move. Turn it off with **Follow the music** in Settings → Media (`follow_audio` under `[media]`) to get the old animation back.
+- **Codex and OpenCode peeks.** Settings → Codex & OpenCode sets up peeks for when Codex or OpenCode finishes, needs your approval or stops with an error, like the Claude Code ones. Codex gets two background hooks in `~/.codex/hooks.json` (trust them in `/hooks`); OpenCode gets a small plugin file. Click a peek to jump back to the terminal.
+- **Smarter clean-up.** The clean-up pass now applies spoken self-corrections ("at 3, actually no, 4" becomes 4), turns spoken punctuation ("comma", "new line", "new paragraph") into the real thing, and formats dictated lists one item per line.
+
 ### Changed
 
 - **Settings is easier to find.** The open notch has a gear in its top-right corner, a left-click on the tray icon opens Settings (it used to open the notch; right-click still shows the menu), and starting Dynamic Notch again while it runs, from the Start menu or a shortcut, opens Settings instead of the notch.
