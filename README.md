@@ -291,8 +291,8 @@ Give it a switch in `[modules]` in [`src/config.rs`](src/config.rs) so it can be
 Add a section for the new version to [CHANGELOG.md](CHANGELOG.md), bump `version` in `Cargo.toml`, then tag and push:
 
 ```powershell
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 The [release workflow](.github/workflows/release.yml) builds x64 and ARM64 zips plus one installer for both, writes checksums and publishes the release with the changelog section as notes.

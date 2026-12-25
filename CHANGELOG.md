@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 
 - **Dictation providers.** Settings → Dictation has a provider picker: Groq (still the default), OpenAI (gpt-transcribe, using the same key as Ask AI's OpenAI) or any OpenAI-compatible speech server, such as a local Whisper for offline dictation (key optional). Switching resets the speech and clean-up models to that provider's defaults. Existing configs stay on Groq (or on the endpoint you had set, with the same key); in `config.toml` it is `provider` under `[voice]`.
@@ -95,7 +97,8 @@ The first public release.
 - Tray icon with modules, monitor, display options and autostart.
 - `%APPDATA%\DynamicNotch\config.toml` with hot reload; API keys are read only from the environment or a git-ignored `.env`.
 
-[Unreleased]: https://github.com/eigenes/DynamicNotch/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/eigenes/DynamicNotch/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/eigenes/DynamicNotch/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/eigenes/DynamicNotch/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/eigenes/DynamicNotch/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/eigenes/DynamicNotch/releases/tag/v0.1.0
